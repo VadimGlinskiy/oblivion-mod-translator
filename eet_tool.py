@@ -211,7 +211,8 @@ def cmd_prepare(args):
 
         if s in ('80', '98', '99'):
             bad = (
-                (not t.strip() and not (g == 'DIAL' and c == 'FULL' and ed in INTERNAL_EMPTY_DIALS))
+                s == '80'
+                or (not t.strip() and not (g == 'DIAL' and c == 'FULL' and ed in INTERNAL_EMPTY_DIALS))
                 or (' !' in t or ' ?' in t or 'Begr' in t)
                 or bool(has_forbidden(t))
             )
@@ -521,7 +522,7 @@ def run_audit(work_dir: Path):
     esps = ET.parse(backup).getroot().findall('ESP')
     merged = _load_all_outputs(work_dir)
 
-    missing, glyph_err, cp_err, space_err, tag_err, vy_err, ya_err = [], [], [], [], [], [], []
+    missing, glyph_err, cp_err, space_err, tag_err, vy_err, ya_err, unreviewed_80 = [], [], [], [], [], [], [], []
     vy_pat = re.compile(r'\b(вы|вас|вам|вами|ваш\w*)\b', re.I)
     ya_pat = re.compile(r'\bя\b[^.,!?;:]{0,30}\b[а-я]+(?:ал|ил|ел|ул|ол|лся|лась|ла)\b', re.I)
 
@@ -533,6 +534,9 @@ def run_audit(work_dir: Path):
 
         if s == '-1' or g == 'TES4' or (g in ('SCPT', 'QUST', 'INFO') and c == 'SCTX'):
             continue
+
+        if s == '80' and i not in merged:
+            unreviewed_80.append((i, g, c, ed, t[:70]))
 
         if not t.strip():
             if g == 'DIAL' and c == 'FULL' and ed in INTERNAL_EMPTY_DIALS:
@@ -567,11 +571,13 @@ def run_audit(work_dir: Path):
     for x in space_err[:10]: print('    SPACE:', x)
     print(f'  BOOK HTML mismatches : {len(tag_err)}')
     for x in tag_err[:10]: print('    TAGS:', x)
+    print(f'  Unreviewed STATUS=80 : {len(unreviewed_80)}')
+    for x in unreviewed_80[:10]: print('    S80:', x)
     print(f'  Dialogue "вы/вас"    : {len(vy_err)} (verify plural!)')
     for x in vy_err[:10]: print('    VY:', x)
     print(f'  Player "я + past"    : {len(ya_err)} (verify gender!)')
     for x in ya_err[:10]: print('    YA:', x)
-    return esps, merged, (missing, glyph_err, cp_err, space_err)
+    return esps, merged, (missing, glyph_err, cp_err, space_err, unreviewed_80)
 
 
 def cmd_audit(args):
@@ -581,8 +587,8 @@ def cmd_audit(args):
 def cmd_apply(args):
     work_dir = Path(args.work)
     mod_path = Path(args.mod_xml)
-    esps, merged, (missing, glyph_err, cp_err, space_err) = run_audit(work_dir)
-    if (missing or glyph_err or cp_err or space_err) and not args.force:
+    esps, merged, (missing, glyph_err, cp_err, space_err, unreviewed_80) = run_audit(work_dir)
+    if (missing or glyph_err or cp_err or space_err or unreviewed_80) and not args.force:
         sys.exit('ABORTED: Fix audit errors first (or pass --force).')
 
     backup = work_dir / 'orig_backup.xml'
@@ -595,7 +601,7 @@ def cmd_apply(args):
     trad_pat = re.compile(r'(<TRADUIT\s*/>|<TRADUIT>.*?</TRADUIT>)', flags=re.S)
     stat_pat = re.compile(r'<STATUS>(-?\d+)</STATUS>')
 
-    out_parts, last_pos, updated = [], 0, 0
+    out_parts, last_pos, updated, promoted_98 = [], 0, 0, 0
     for idx, m in enumerate(matches):
         out_parts.append(raw[last_pos:m.start()])
         block = m.group(0)
@@ -608,6 +614,11 @@ def cmd_apply(args):
             assert ns == 1
             out_parts.append(nb)
             updated += 1
+        elif (esps[idx].findtext('STATUS') or '') == '98':
+            nb, ns = stat_pat.subn('<STATUS>99</STATUS>', block, count=1)
+            assert ns == 1
+            out_parts.append(nb)
+            promoted_98 += 1
         else:
             out_parts.append(block)
         last_pos = m.end()
@@ -623,7 +634,7 @@ def cmd_apply(args):
     for i, (oe, ne) in enumerate(zip(esps, new_esps)):
         for tag in preserved:
             assert oe.findtext(tag) == ne.findtext(tag), f'Tag {tag} mutated at {i}!'
-    print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated} entries, BOM={has_bom})')
+    print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated}, promoted STATUS=98->99: {promoted_98}, BOM={has_bom})')
 
 
 def main():

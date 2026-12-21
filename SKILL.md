@@ -24,7 +24,7 @@ Run commands with `TOOL="D:\Projects\oblivion-mod-translator\eet_tool.py"`.
 python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - If `prepare` reports a truncated/malformed XML, stop and ask the user to re-export from ESP-ESM Translator.
-- Check `work/<ModName>/status_issues.json` (broken `STATUS=80/98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and fix them into `work/<ModName>/out/status_fixes.json`.
+- Check `work/<ModName>/status_issues.json` (contains ALL `STATUS=80` fuzzy matches plus any broken `STATUS=98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and save reviewed/fixed entries to `work/<ModName>/out/status_fixes.json`. Clean `STATUS=98` BDD matches are automatically promoted to `99` by `apply`.
 
 ### Step B — Translate Entities First & Lock Glossary
 - Translate `chunks/ent_*.txt` -> save `{ "<idx>": "<Russian>" }` to `out/ent_*.json`.
