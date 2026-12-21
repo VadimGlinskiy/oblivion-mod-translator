@@ -1,0 +1,59 @@
+---
+name: oblivion-mod-translate
+description: Translate TES IV: Oblivion mod XML files (ESP-ESM Translator) from English to literary 1C-canon Russian using the token-efficient `eet_tool.py` toolkit (SQLite 1C BDD index, compact chunking, per-chunk micro-glossaries, full cp1251/gender/HTML QA audit, byte-preserving XML write). Use whenever the user asks to translate an Oblivion mod `.xml` file.
+---
+
+# Oblivion Mod Translation Workflow (1C Canon + `eet_tool.py`)
+
+Use `D:\Projects\oblivion-mod-translator\eet_tool.py` (run via `code-slicer` `run_sandbox` or shell) for ALL mechanical steps: XML validation, 1C BDD matching, deduplication, compact chunking, per-chunk micro-glossary slicing, QA auditing, and byte-preserving XML writing. Spend LLM tokens ONLY on literary translation.
+
+## 1. Non-Negotiable Style & Technical Rules (1C Oblivion)
+1. **1C Lore Canon:** Always verify vanilla names, locations, factions, ranks, spells, books, and items against `D:\Projects\oblivion-mod-translator\data\bdd.sqlite` via `eet_tool.py lookup <term>` (e.g., *Защитник Сиродила*, *Университет волшебства*, *Земное кольцо*, *Наручи Кванг Ляо*, *компания "Черный лес"*, *дэйдра/дэйдрический*, *айлейдский*).
+2. **1C Font Glyph Safety (`cp1251`):**
+   - **FORBIDDEN:** `ё`, `Ё`, `«`, `»`, `—`, `–`, `…`, curly quotes `“”‘’`.
+   - **ALLOWED ONLY:** `е`, `Е`, `"`, `-` (` - ` for dash), `...`. Zero spaces before `!` or `?`.
+3. **Addressing the Player:** Always **«ты»** in dialogues (`INFO.NAM1`, `DIAL.FULL`; use «вы» ONLY for genuine plural). In system `MessageBox`/`Message` (`SCPT.SCDA`), standard 1C «вы» or impersonal phrasing is fine.
+4. **Strictly Gender-Neutral Player:** Never assume male or female player! Zero masculine/feminine past-tense verbs or gendered adjectives referring to the player in `QUST.CNAM`, `DIAL.FULL`, or `INFO.NAM1`. For shared multi-gender NPC lines, keep speaker forms gender-neutral too.
+5. **Literary Quality:** Natural Russian matching each NPC's race, role, personality, and `EmotionType`. Translate poems/ballads in meter and rhyme; localize wordplay/puzzles; preserve all book HTML tags (`<br>`, `<font>`, `<DIV>`, `<IMG>`) 1-to-1 and format specifiers (`%s`, `%d`).
+
+## 2. Standard Pipeline
+Run commands with `TOOL="D:\Projects\oblivion-mod-translator\eet_tool.py"`.
+
+### Step A — Prepare & Validate
+```powershell
+python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+```
+- If `prepare` reports a truncated/malformed XML, stop and ask the user to re-export from ESP-ESM Translator.
+- Check `work/<ModName>/status_issues.json` (broken `STATUS=80/98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and fix them into `work/<ModName>/out/status_fixes.json`.
+
+### Step B — Translate Entities First & Lock Glossary
+- Translate `chunks/ent_*.txt` -> save `{ "<idx>": "<Russian>" }` to `out/ent_*.json`.
+- Run:
+```powershell
+python $TOOL build-glossary --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+```
+
+### Step C — Translate Scripts, Quests (with Plot Summary), Books, and Dialogues
+- For EVERY chunk (`scripts`, `quests`, `books_XX`, `dial_XX`), generate its tiny **per-chunk micro-glossary** first (saves 80-90% glossary tokens!):
+```powershell
+python $TOOL slice-glossary --work "D:\Projects\oblivion-mod-translator\work\<ModName>" --chunk <chunk_name>
+```
+- Translate `quests.txt` -> `out/quests.json` AND write a short `work/<ModName>/PLOT_SUMMARY.md` (~50-80 lines) so dialogue translators have full story context.
+- For large mods (>15k words), translate chunks in parallel using subagents (max 4-6 concurrent to avoid rate limits), giving each worker ONLY:
+  1. `chunks/<name>_glossary.md` (micro-glossary, NOT the full glossary!)
+  2. `PLOT_SUMMARY.md` (for dialogues)
+  3. `chunks/<name>.txt` (or `.json` for books)
+  4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`).
+
+### Step D — Audit & Write Final XML
+```powershell
+python $TOOL audit "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+```
+- Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines).
+- `apply` backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags, setting `<STATUS>99</STATUS>`), and verifies post-write XML integrity.
+
+## 3. Re-indexing 1C BDD (only if BDD XML changes)
+```powershell
+python $TOOL index-bdd --bdd "D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml"
+```

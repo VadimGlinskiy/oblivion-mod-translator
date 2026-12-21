@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+eet_tool.py — Token-efficient localization toolkit for TES4: Oblivion mods (ESP-ESM Translator XML).
+
+Commands:
+  index-bdd [--bdd PATH] [--db PATH]        Index 1C BDD XML into fast SQLite DB.
+  lookup <query> [...] [--db PATH]          Instant 1C canon lookup in bdd.sqlite.
+  prepare <mod.xml> --work <dir>            Validate XML, auto-match 1C BDD, deduplicate, emit compact chunks.
+  build-glossary --work <dir>               Compile locked glossary.json & GLOSSARY.md from entity outputs.
+  slice-glossary --work <dir> --chunk NAME  Emit micro-glossary with ONLY terms appearing in the given chunk.
+  audit <mod.xml> --work <dir>              Run full QA audit (coverage, cp1251, 1C glyphs, HTML tags, gender).
+  apply <mod.xml> --work <dir>              Safely write translations into XML (preserving BOM/CRLF/tags).
+"""
+
+import argparse
+import json
+import re
+import shutil
+import sqlite3
+import sys
+import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+REPO_DIR = Path(__file__).resolve().parent
+DEFAULT_BDD = Path(r'D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml')
+DEFAULT_DB = REPO_DIR / 'data' / 'bdd.sqlite'
+
+FORBIDDEN_GLYPHS = set('ёЁ«»—–…“”‘’')
+ENTITY_GROUPS = {
+    'NPC_', 'CELL', 'WRLD', 'REGN', 'CREA', 'FACT', 'CLAS', 'RACE',
+    'ACTI', 'CONT', 'DOOR', 'FURN', 'REFR', 'KEYM', 'ARMO', 'CLOT',
+    'WEAP', 'AMMO', 'SPEL', 'MISC', 'ALCH', 'FLOR', 'INGR', 'EYES',
+    'LIGH', 'GMST', 'LSCR',
+}
+INTERNAL_EMPTY_DIALS = {
+    'HELLO', 'GOODBYE', 'GREETING', 'ServiceRefusal', 'Question',
+    'Assault', 'BarterBuyItem', 'BarterFail', 'BarterSellItem',
+    'ChorrolNQDQuestionResponses', 'ChorrolNQDResponses',
+}
+TAG_PAT = re.compile(r'<[^>]+>')
+
+
+def norm_text(s: str) -> str:
+    return re.sub(r'\s+', ' ', (s or '').strip())
+
+
+def has_forbidden(s: str) -> list:
+    return [ch for ch in s if ch in FORBIDDEN_GLYPHS]
+
+
+def strip_noisy_comm(comm: str) -> str:
+    """Drop noisy Audio/Meshes lines from COMMENTAIRE to save tokens while preserving Sex/Race/Quest/Emotion/NPC."""
+    if not comm:
+        return ''
+    kept = []
+    for line in comm.splitlines():
+        l = line.strip()
+        if not l:
+            continue
+        if l.startswith(('Audio :', 'Meshes :')):
+            continue
+        kept.append(l)
+    return ' | '.join(kept)
+
+
+# ============================================================================
+# 1. index-bdd
+# ============================================================================
+def cmd_index_bdd(args):
+    bdd_path = Path(args.bdd)
+    db_path = Path(args.db)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if db_path.exists():
+        db_path.unlink()
+
+    conn = sqlite3.connect(str(db_path))
+    cur = conn.cursor()
+    cur.execute('''
+        CREATE TABLE bdd (
+            grup TEXT,
+            champ TEXT,
+            edid TEXT,
+            orig TEXT,
+            orig_norm TEXT,
+            orig_lower TEXT,
+            trad TEXT
+        )
+    ''')
+
+    batch = []
+    total = 0
+    for _, elem in ET.iterparse(str(bdd_path), events=('end',)):
+        if elem.tag == 'BDD':
+            g = elem.findtext('GRUP') or ''
+            c = elem.findtext('CHAMP') or ''
+            ed = elem.findtext('EDID') or ''
+            o = elem.findtext('ORIGINAL') or ''
+            t = elem.findtext('TRADUIT') or ''
+            on = norm_text(o)
+            if on and t.strip() and o.strip() != t.strip():
+                batch.append((g, c, ed, o, on, on.lower(), t))
+                total += 1
+                if len(batch) >= 5000:
+                    cur.executemany('INSERT INTO bdd VALUES (?,?,?,?,?,?,?)', batch)
+                    batch.clear()
+            elem.clear()
+    if batch:
+        cur.executemany('INSERT INTO bdd VALUES (?,?,?,?,?,?,?)', batch)
+
+    cur.execute('CREATE INDEX idx_exact ON bdd(grup, champ, edid, orig_norm)')
+    cur.execute('CREATE INDEX idx_gcn ON bdd(grup, champ, orig_norm)')
+    cur.execute('CREATE INDEX idx_lower ON bdd(orig_lower)')
+    conn.commit()
+    conn.close()
+    print(f'Indexed {total:,} 1C BDD entries -> {db_path} ({db_path.stat().st_size:,} bytes)')
+
+
+# ============================================================================
+# 2. lookup
+# ============================================================================
+def cmd_lookup(args):
+    db_path = Path(args.db)
+    if not db_path.exists():
+        sys.exit(f'BDD SQLite not found: {db_path}. Run `index-bdd` first.')
+    conn = sqlite3.connect(str(db_path))
+    cur = conn.cursor()
+    for q in args.queries:
+        ql = norm_text(q).lower()
+        rows = cur.execute(
+            'SELECT DISTINCT grup, champ, orig_norm, trad FROM bdd WHERE orig_lower = ? LIMIT 8',
+            (ql,)
+        ).fetchall()
+        if not rows:
+            rows = cur.execute(
+                'SELECT DISTINCT grup, champ, orig_norm, trad FROM bdd WHERE orig_lower LIKE ? AND length(orig_norm) < 70 LIMIT 8',
+                (f'%{ql}%',)
+            ).fetchall()
+        print(f'=== {q} ===')
+        if not rows:
+            print('  (no match)')
+        for g, c, o, t in rows:
+            print(f'  [{g}.{c}] {o} -> {t[:120]}')
+    conn.close()
+
+
+# ============================================================================
+# 3. prepare
+# ============================================================================
+def _load_bdd_dicts(db_path: Path):
+    exact, gcn, term_map = {}, {}, {}
+    if not db_path.exists():
+        return exact, gcn, term_map
+    conn = sqlite3.connect(str(db_path))
+    cur = conn.cursor()
+    for g, c, ed, on, trad in cur.execute('SELECT grup, champ, edid, orig_norm, trad FROM bdd'):
+        if has_forbidden(trad):
+            continue
+        exact.setdefault((g, c, ed, on), trad)
+        gcn.setdefault((g, c, on), trad)
+        if g in ('NPC_', 'CELL', 'WRLD', 'REGN', 'FACT', 'BOOK', 'WEAP', 'ARMO', 'CLOT', 'SPEL', 'ALCH', 'CREA', 'QUST') and c in ('FULL', 'RDMP'):
+            if 3 <= len(on) <= 55:
+                term_map.setdefault(on.lower(), (on, trad.replace('~', ''), g))
+    conn.close()
+    return exact, gcn, term_map
+
+
+def cmd_prepare(args):
+    mod_path = Path(args.mod_xml)
+    work_dir = Path(args.work)
+    chunks_dir = work_dir / 'chunks'
+    out_dir = work_dir / 'out'
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Backup original
+    backup = work_dir / 'orig_backup.xml'
+    if not backup.exists():
+        shutil.copy2(mod_path, backup)
+
+    raw = backup.read_bytes()
+    has_bom = raw.startswith(b'\xef\xbb\xbf')
+    has_crlf = b'\r\n' in raw
+    try:
+        esps = ET.parse(backup).getroot().findall('ESP')
+    except ET.ParseError as ex:
+        sys.exit(f'ERROR: XML is truncated or malformed! ({ex}) Re-export from ESP-ESM Translator.')
+
+    bdd_exact, bdd_gcn, _ = _load_bdd_dicts(Path(args.db))
+
+    # Build title lookup maps for QUST and BOOK
+    q_titles = {e.findtext('ID'): (e.findtext('ORIGINAL') or '') for e in esps if e.findtext('GRUP') == 'QUST' and e.findtext('CHAMP') == 'FULL'}
+    b_titles = {e.findtext('ID'): (e.findtext('ORIGINAL') or '') for e in esps if e.findtext('GRUP') == 'BOOK' and e.findtext('CHAMP') == 'FULL'}
+
+    bdd_auto = {}
+    status_issues = []
+    ent_items, scpt_items, qcnam_items, book_items = [], [], [], []
+    seen_books = {}
+    seen_info = {}
+    dups_map = {}  # dup_idx -> primary_idx
+
+    # First pass: entities, scripts, quests, books, and STATUS=80/98/99 issues
+    for i, e in enumerate(esps):
+        g, c, s = e.findtext('GRUP') or '', e.findtext('CHAMP') or '', e.findtext('STATUS') or ''
+        ed = e.findtext('EDID') or ''
+        o = e.findtext('ORIGINAL') or ''
+        t = e.findtext('TRADUIT') or ''
+        on = norm_text(o)
+
+        if s in ('80', '98', '99'):
+            bad = (
+                (not t.strip() and not (g == 'DIAL' and c == 'FULL' and ed in INTERNAL_EMPTY_DIALS))
+                or (' !' in t or ' ?' in t or 'Begr' in t)
+                or bool(has_forbidden(t))
+            )
+            if bad:
+                status_issues.append({
+                    'idx': i, 'status': s, 'grup': g, 'champ': c, 'edid': ed,
+                    'orig': o, 'trad': t, 'comm': strip_noisy_comm(e.findtext('COMMENTAIRE') or '')
+                })
+            continue
+
+        if s != '0' or g == 'TES4' or (g in ('SCPT', 'QUST', 'INFO') and c == 'SCTX'):
+            continue
+
+        # Try exact 1C BDD auto-match for vanilla entities & books
+        hit = bdd_exact.get((g, c, ed, on))
+        if not hit and (g in ('CELL', 'WRLD', 'FACT', 'NPC_', 'CREA', 'BOOK') and c in ('FULL', 'DESC')):
+            hit = bdd_gcn.get((g, c, on))
+        if hit:
+            bdd_auto[str(i)] = hit
+            continue
+
+        comm_clean = strip_noisy_comm(e.findtext('COMMENTAIRE') or '')
+        if g in ENTITY_GROUPS or (g in ('BOOK', 'QUST') and c == 'FULL'):
+            ent_items.append({'idx': i, 'grup': g, 'champ': c, 'edid': ed, 'orig': o, 'comm': comm_clean})
+        elif g in ('SCPT', 'QUST') and c == 'SCDA':
+            scpt_items.append({'idx': i, 'grup': g, 'champ': c, 'edid': ed, 'orig': o, 'comm': comm_clean})
+        elif g == 'QUST' and c == 'CNAM':
+            qcnam_items.append({'idx': i, 'edid': ed, 'quest_title': q_titles.get(e.findtext('ID'), ''), 'orig': o, 'comm': comm_clean})
+        elif g == 'BOOK' and c == 'DESC':
+            if on in seen_books:
+                dups_map[str(i)] = str(seen_books[on])
+            else:
+                seen_books[on] = i
+                book_items.append({'idx': i, 'edid': ed, 'title': b_titles.get(e.findtext('ID'), ''), 'words': len(o.split()), 'orig': o})
+
+    # Second pass: dialogues grouped by Quest, with exact INFO deduplication (same text + same speaker gender/type)
+    dial_units, cur_entries = [], []
+    for i, e in enumerate(esps):
+        g, c, s = e.findtext('GRUP') or '', e.findtext('CHAMP') or '', e.findtext('STATUS') or ''
+        ed = e.findtext('EDID') or ''
+        o = e.findtext('ORIGINAL') or ''
+        if g == 'DIAL' and c == 'FULL':
+            if cur_entries and any(x['translate'] for x in cur_entries):
+                qs = [x['quest'] for x in cur_entries if x.get('quest')]
+                dom_q = max(set(qs), key=qs.count) if qs else '(General)'
+                w = sum(len(x['orig'].split()) for x in cur_entries if x['translate'])
+                dial_units.append({'quest': dom_q, 'entries': cur_entries, 'words': w})
+            cur_entries = [{
+                'idx': i, 'grup': 'DIAL', 'edid': ed, 'orig': o,
+                'trad': e.findtext('TRADUIT') or '', 'translate': (s == '0' and str(i) not in bdd_auto), 'quest': ''
+            }]
+        elif g == 'INFO' and c == 'NAM1':
+            comm_clean = strip_noisy_comm(e.findtext('COMMENTAIRE') or '')
+            mq = re.search(r'Quest : ([^|]+)', comm_clean)
+            q = mq.group(1).strip() if mq else ''
+            need_tr = (s == '0' and str(i) not in bdd_auto)
+            if need_tr:
+                # Deduplicate identical INFO lines spoken by the exact same NPC
+                mnpc = re.search(r'NPC : ([^|]+)', comm_clean)
+                spk = mnpc.group(1).strip() if mnpc else ''
+                dedup_key = (spk, norm_text(o))
+                if spk and len(o) > 25 and dedup_key in seen_info:
+                    dups_map[str(i)] = str(seen_info[dedup_key])
+                    need_tr = False
+                elif spk and len(o) > 25:
+                    seen_info[dedup_key] = i
+            cur_entries.append({
+                'idx': i, 'grup': 'INFO', 'id': e.findtext('ID'), 'edid': ed,
+                'index': e.findtext('INDEX'), 'orig': o, 'trad': e.findtext('TRADUIT') or '',
+                'translate': need_tr, 'comm': comm_clean, 'quest': q
+            })
+        elif g == 'INFO' and c == 'SCTX' and cur_entries:
+            txt = (e.findtext('ORIGINAL') or '').strip()
+            if txt:
+                cur_entries[-1]['sctx'] = ' ; '.join(l.strip() for l in txt.splitlines() if l.strip() and not l.strip().startswith(';'))[:120]
+
+    if cur_entries and any(x['translate'] for x in cur_entries):
+        qs = [x['quest'] for x in cur_entries if x.get('quest')]
+        dom_q = max(set(qs), key=qs.count) if qs else '(General)'
+        w = sum(len(x['orig'].split()) for x in cur_entries if x['translate'])
+        dial_units.append({'quest': dom_q, 'entries': cur_entries, 'words': w})
+
+    # Split huge DIALs (GREETING/HELLO) by quest
+    expanded = []
+    for u in dial_units:
+        if u['words'] > args.chunk_words:
+            hdr = u['entries'][0]
+            by_q = defaultdict(list)
+            for x in u['entries'][1:]:
+                by_q[x.get('quest') or '(General)'].append(x)
+            first = True
+            for qk, elist in sorted(by_q.items()):
+                h = dict(hdr)
+                if not first:
+                    h['translate'] = False
+                first = False
+                sub = [h] + elist
+                w = sum(len(x['orig'].split()) for x in sub if x['translate'])
+                if any(x['translate'] for x in sub):
+                    expanded.append({'quest': qk, 'entries': sub, 'words': w})
+        else:
+            expanded.append(u)
+    expanded.sort(key=lambda x: x['quest'])
+
+    # Save metadata & auto-matched files
+    (out_dir / '_bdd_auto.json').write_text(json.dumps(bdd_auto, ensure_ascii=False, indent=2), encoding='utf-8')
+    (work_dir / 'dups.json').write_text(json.dumps(dups_map, ensure_ascii=False, indent=2), encoding='utf-8')
+    (work_dir / 'status_issues.json').write_text(json.dumps(status_issues, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    # Emit compact chunks + manifest
+    manifest = {
+        'mod_xml': str(mod_path),
+        'total_esps': len(esps),
+        'bom': has_bom,
+        'crlf': has_crlf,
+        'bdd_auto': len(bdd_auto),
+        'deduplicated': len(dups_map),
+        'status_issues': len(status_issues),
+        'chunks': {},
+    }
+
+    # Helper to write compact text + metadata json
+    def write_ent_chunk(name, items):
+        if not items:
+            return
+        lines = []
+        for x in items:
+            meta = f" ({x['comm']})" if x['comm'] else ''
+            lines.append(f"[{x['idx']}] {x['grup']}.{x['champ']} {x['edid']}{meta}: {x['orig']}")
+        (chunks_dir / f'{name}.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        (chunks_dir / f'{name}.meta.json').write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding='utf-8')
+        manifest['chunks'][name] = {'type': 'entity', 'count': len(items), 'words': sum(len(x['orig'].split()) for x in items)}
+
+    # Split entities into chunks of <= 450 entries
+    for ci in range(0, len(ent_items), 450):
+        sub = ent_items[ci:ci + 450]
+        write_ent_chunk(f'ent_{ci // 450 + 1:02d}', sub)
+
+    if scpt_items:
+        lines = [f"[{x['idx']}] {x['grup']}.{x['champ']} {x['edid']} | {x['comm']}\n  {x['orig']}" for x in scpt_items]
+        (chunks_dir / 'scripts.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        (chunks_dir / 'scripts.meta.json').write_text(json.dumps(scpt_items, ensure_ascii=False, indent=2), encoding='utf-8')
+        manifest['chunks']['scripts'] = {'type': 'script', 'count': len(scpt_items), 'words': sum(len(x['orig'].split()) for x in scpt_items)}
+
+    if qcnam_items:
+        lines = []
+        cur_q = None
+        for x in qcnam_items:
+            if x['edid'] != cur_q:
+                cur_q = x['edid']
+                lines.append(f"\n=== QUEST {cur_q}: {x['quest_title']} ===")
+            lines.append(f"[{x['idx']}] ({x['comm']}) {x['orig']}")
+        (chunks_dir / 'quests.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        (chunks_dir / 'quests.meta.json').write_text(json.dumps(qcnam_items, ensure_ascii=False, indent=2), encoding='utf-8')
+        manifest['chunks']['quests'] = {'type': 'quest', 'count': len(qcnam_items), 'words': sum(len(x['orig'].split()) for x in qcnam_items)}
+
+    # Pack books into chunks of ~chunk_words
+    b_batches, cur_b, cur_w = [], [], 0
+    for b in book_items:
+        if cur_b and cur_w + b['words'] > args.chunk_words:
+            b_batches.append((cur_w, cur_b)); cur_b, cur_w = [], 0
+        cur_b.append(b); cur_w += b['words']
+    if cur_b:
+        b_batches.append((cur_w, cur_b))
+    for bi, (bw, batch) in enumerate(b_batches, 1):
+        name = f'books_{bi:02d}'
+        (chunks_dir / f'{name}.json').write_text(json.dumps(batch, ensure_ascii=False, indent=2), encoding='utf-8')
+        manifest['chunks'][name] = {'type': 'book', 'count': len(batch), 'words': bw}
+
+    # Pack dialogues into ultra-compact text chunks of ~chunk_words
+    d_batches, cur_d, cur_dw = [], [], 0
+    for u in expanded:
+        if cur_d and cur_dw + u['words'] > args.chunk_words:
+            d_batches.append((cur_dw, cur_d)); cur_d, cur_dw = [], 0
+        cur_d.append(u); cur_dw += u['words']
+    if cur_d:
+        d_batches.append((cur_dw, cur_d))
+
+    for di, (dw, batch) in enumerate(d_batches, 1):
+        name = f'dial_{di:02d}'
+        lines = []
+        tr_idxs = []
+        for u in batch:
+            lines.append(f"\n## QUEST: {u['quest']}")
+            for x in u['entries']:
+                tag = '' if x['translate'] else '[CTX] '
+                if x['translate']:
+                    tr_idxs.append(x['idx'])
+                if x['grup'] == 'DIAL':
+                    lines.append(f"{tag}[{x['idx']}] DIAL ({x['edid']}): {x['orig']}")
+                else:
+                    sctx = f" | SCTX: {x['sctx']}" if x.get('sctx') else ''
+                    lines.append(f"{tag}[{x['idx']}] ({x['comm']}{sctx}): {x['orig']}")
+        (chunks_dir / f'{name}.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        (chunks_dir / f'{name}.keys.json').write_text(json.dumps(tr_idxs), encoding='utf-8')
+        manifest['chunks'][name] = {'type': 'dialogue', 'count': len(tr_idxs), 'words': dw}
+
+    (work_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(f"Prepared {mod_path.name} -> {work_dir}")
+    print(f"  Total ESP: {len(esps)} | Auto-1C: {len(bdd_auto)} | Deduped: {len(dups_map)} | Status80/98 issues: {len(status_issues)}")
+    for k, v in manifest['chunks'].items():
+        print(f"  chunk {k:12}: {v['count']:4} entries ({v['words']:,} words)")
+
+
+# ============================================================================
+# 4. build-glossary
+# ============================================================================
+def cmd_build_glossary(args):
+    work_dir = Path(args.work)
+    chunks_dir = work_dir / 'chunks'
+    out_dir = work_dir / 'out'
+    esps = ET.parse(work_dir / 'orig_backup.xml').getroot().findall('ESP')
+
+    # Merge _bdd_auto.json + all ent_*.json outputs
+    tr_map = {}
+    for p in [out_dir / '_bdd_auto.json'] + sorted(out_dir.glob('ent_*.json')):
+        if p.exists():
+            tr_map.update(json.loads(p.read_text(encoding='utf-8')))
+
+    glossary = {}  # orig_lower -> {orig, ru, grup, sex}
+    for i, e in enumerate(esps):
+        k = str(i)
+        g, c = e.findtext('GRUP') or '', e.findtext('CHAMP') or ''
+        if g in ENTITY_GROUPS or (g in ('BOOK', 'QUST') and c == 'FULL'):
+            ru = tr_map.get(k) or e.findtext('TRADUIT') or ''
+            orig = (e.findtext('ORIGINAL') or '').strip()
+            if orig and ru.strip() and 2 <= len(orig) <= 70:
+                comm = e.findtext('COMMENTAIRE') or ''
+                sex = 'М' if 'Sex : Мужчина' in comm else ('Ж' if 'Sex : Женщина' in comm else '')
+                glossary[orig.lower()] = {'orig': orig, 'ru': ru.strip(), 'grup': g, 'sex': sex}
+
+    (work_dir / 'glossary.json').write_text(json.dumps(glossary, ensure_ascii=False, indent=2), encoding='utf-8')
+    md = ['# Mod Master Glossary\n']
+    for item in sorted(glossary.values(), key=lambda x: (x['grup'], x['orig'])):
+        sx = f" [{item['sex']}]" if item['sex'] else ''
+        md.append(f"- [{item['grup']}] {item['orig']}{sx} -> {item['ru']}")
+    (work_dir / 'GLOSSARY.md').write_text('\n'.join(md) + '\n', encoding='utf-8')
+    print(f'Built glossary.json & GLOSSARY.md with {len(glossary)} locked terms.')
+
+
+# ============================================================================
+# 5. slice-glossary (THE BIG TOKEN SAVER!)
+# ============================================================================
+def cmd_slice_glossary(args):
+    work_dir = Path(args.work)
+    chunks_dir = work_dir / 'chunks'
+    chunk_name = args.chunk
+
+    # Read chunk text
+    txt_file = chunks_dir / f'{chunk_name}.txt'
+    json_file = chunks_dir / f'{chunk_name}.json'
+    if txt_file.exists():
+        chunk_text = txt_file.read_text(encoding='utf-8')
+    elif json_file.exists():
+        chunk_text = json_file.read_text(encoding='utf-8')
+    else:
+        sys.exit(f'Chunk not found: {chunk_name}')
+
+    chunk_lower = chunk_text.lower()
+    hits = {}
+
+    # 1. Match against mod's locked glossary.json
+    gpath = work_dir / 'glossary.json'
+    if gpath.exists():
+        mod_gloss = json.loads(gpath.read_text(encoding='utf-8'))
+        for ol, info in mod_gloss.items():
+            if len(ol) >= 3 and re.search(r'(?<!\w)' + re.escape(ol) + r'(?!\w)', chunk_lower):
+                hits[ol] = info
+
+    # 2. Match against 1C BDD lore terms (only terms actually present in this chunk!)
+    _, _, bdd_terms = _load_bdd_dicts(Path(args.db))
+    for ol, (orig, trad, g) in bdd_terms.items():
+        if ol not in hits and len(ol) >= 4 and ol in chunk_lower:
+            if re.search(r'(?<!\w)' + re.escape(ol) + r'(?!\w)', chunk_lower):
+                hits[ol] = {'orig': orig, 'ru': trad, 'grup': f'1C:{g}', 'sex': ''}
+
+    out_md = [f'# Micro-Glossary for {chunk_name} ({len(hits)} relevant terms)\n']
+    for item in sorted(hits.values(), key=lambda x: (x['grup'], x['orig'])):
+        sx = f" [{item['sex']}]" if item.get('sex') else ''
+        out_md.append(f"- {item['orig']}{sx} -> {item['ru']} ({item['grup']})")
+
+    out_path = chunks_dir / f'{chunk_name}_glossary.md'
+    out_path.write_text('\n'.join(out_md) + '\n', encoding='utf-8')
+    print(f'Sliced micro-glossary for {chunk_name}: {len(hits)} terms -> {out_path} ({out_path.stat().st_size:,} bytes)')
+
+
+# ============================================================================
+# 6. audit & 7. apply
+# ============================================================================
+def _load_all_outputs(work_dir: Path):
+    out_dir = work_dir / 'out'
+    merged = {}
+    for p in sorted(out_dir.glob('*.json')):
+        data = json.loads(p.read_text(encoding='utf-8'))
+        for k, v in data.items():
+            merged[int(k)] = v
+    dups_file = work_dir / 'dups.json'
+    if dups_file.exists():
+        for dup_k, prim_k in json.loads(dups_file.read_text(encoding='utf-8')).items():
+            if int(prim_k) in merged:
+                merged[int(dup_k)] = merged[int(prim_k)]
+    return merged
+
+
+def run_audit(work_dir: Path):
+    backup = work_dir / 'orig_backup.xml'
+    esps = ET.parse(backup).getroot().findall('ESP')
+    merged = _load_all_outputs(work_dir)
+
+    missing, glyph_err, cp_err, space_err, tag_err, vy_err, ya_err = [], [], [], [], [], [], []
+    vy_pat = re.compile(r'\b(вы|вас|вам|вами|ваш\w*)\b', re.I)
+    ya_pat = re.compile(r'\bя\b[^.,!?;:]{0,30}\b[а-я]+(?:ал|ил|ел|ул|ол|лся|лась|ла)\b', re.I)
+
+    for i, e in enumerate(esps):
+        g, c, s = e.findtext('GRUP') or '', e.findtext('CHAMP') or '', e.findtext('STATUS') or ''
+        ed = e.findtext('EDID') or ''
+        o = e.findtext('ORIGINAL') or ''
+        t = merged.get(i, e.findtext('TRADUIT') or '')
+
+        if s == '-1' or g == 'TES4' or (g in ('SCPT', 'QUST', 'INFO') and c == 'SCTX'):
+            continue
+
+        if not t.strip():
+            if g == 'DIAL' and c == 'FULL' and ed in INTERNAL_EMPTY_DIALS:
+                continue
+            missing.append((i, g, c, ed, o[:60]))
+            continue
+
+        if has_forbidden(t):
+            glyph_err.append((i, g, c, has_forbidden(t), t[:80]))
+        try:
+            t.encode('cp1251')
+        except UnicodeEncodeError as ex:
+            cp_err.append((i, g, c, str(ex)))
+        if g != 'BOOK' and (' !' in t or ' ?' in t):
+            space_err.append((i, g, c, t[:80]))
+        if g == 'BOOK' and c == 'DESC' and i in merged:
+            if TAG_PAT.findall(o) != TAG_PAT.findall(t):
+                tag_err.append((i, ed, len(TAG_PAT.findall(o)), len(TAG_PAT.findall(t))))
+        if i in merged and g in ('DIAL', 'INFO') and vy_pat.search(t):
+            vy_err.append((i, g, t[:100]))
+        if i in merged and ((g == 'QUST' and c == 'CNAM') or (g == 'DIAL' and c == 'FULL')) and ya_pat.search(t):
+            ya_err.append((i, g, c, t[:100]))
+
+    print(f'=== AUDIT REPORT ({len(merged)} merged / {len(esps)} total ESP) ===')
+    print(f'  Missing translations : {len(missing)}')
+    for x in missing[:10]: print('    MISS:', x)
+    print(f'  Forbidden 1C glyphs  : {len(glyph_err)}')
+    for x in glyph_err[:10]: print('    GLYPH:', x)
+    print(f'  cp1251 errors        : {len(cp_err)}')
+    for x in cp_err[:10]: print('    CP1251:', x)
+    print(f'  Space before !/?     : {len(space_err)}')
+    for x in space_err[:10]: print('    SPACE:', x)
+    print(f'  BOOK HTML mismatches : {len(tag_err)}')
+    for x in tag_err[:10]: print('    TAGS:', x)
+    print(f'  Dialogue "вы/вас"    : {len(vy_err)} (verify plural!)')
+    for x in vy_err[:10]: print('    VY:', x)
+    print(f'  Player "я + past"    : {len(ya_err)} (verify gender!)')
+    for x in ya_err[:10]: print('    YA:', x)
+    return esps, merged, (missing, glyph_err, cp_err, space_err)
+
+
+def cmd_audit(args):
+    run_audit(Path(args.work))
+
+
+def cmd_apply(args):
+    work_dir = Path(args.work)
+    mod_path = Path(args.mod_xml)
+    esps, merged, (missing, glyph_err, cp_err, space_err) = run_audit(work_dir)
+    if (missing or glyph_err or cp_err or space_err) and not args.force:
+        sys.exit('ABORTED: Fix audit errors first (or pass --force).')
+
+    backup = work_dir / 'orig_backup.xml'
+    raw_bytes = backup.read_bytes()
+    has_bom = raw_bytes.startswith(b'\xef\xbb\xbf')
+    raw = raw_bytes.decode('utf-8-sig')
+    matches = list(re.finditer(r'  <ESP>.*?</ESP>', raw, flags=re.S))
+    assert len(matches) == len(esps)
+
+    trad_pat = re.compile(r'(<TRADUIT\s*/>|<TRADUIT>.*?</TRADUIT>)', flags=re.S)
+    stat_pat = re.compile(r'<STATUS>(-?\d+)</STATUS>')
+
+    out_parts, last_pos, updated = [], 0, 0
+    for idx, m in enumerate(matches):
+        out_parts.append(raw[last_pos:m.start()])
+        block = m.group(0)
+        if idx in merged:
+            txt = merged[idx].replace('\r\n', '\n').replace('\n', '\r\n')
+            esc = escape(txt)
+            nb, nt = trad_pat.subn(lambda _: f'<TRADUIT>{esc}</TRADUIT>', block, count=1)
+            assert nt == 1
+            nb, ns = stat_pat.subn('<STATUS>99</STATUS>', nb, count=1)
+            assert ns == 1
+            out_parts.append(nb)
+            updated += 1
+        else:
+            out_parts.append(block)
+        last_pos = m.end()
+    out_parts.append(raw[last_pos:])
+
+    out_bytes = (b'\xef\xbb\xbf' if has_bom else b'') + ''.join(out_parts).encode('utf-8')
+    mod_path.write_bytes(out_bytes)
+
+    # Post-write integrity verification
+    new_esps = ET.parse(mod_path).getroot().findall('ESP')
+    assert len(new_esps) == len(esps)
+    preserved = ['GRUP', 'ID', 'EDID', 'CHAMP', 'ORIGINAL', 'PERSO', 'INDEX', 'IDSTEXTE', 'COMMENTAIRE', 'ICON']
+    for i, (oe, ne) in enumerate(zip(esps, new_esps)):
+        for tag in preserved:
+            assert oe.findtext(tag) == ne.findtext(tag), f'Tag {tag} mutated at {i}!'
+    print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated} entries, BOM={has_bom})')
+
+
+def main():
+    p = argparse.ArgumentParser(description='Token-efficient Oblivion 1C mod translation toolkit (EET4 XML)')
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    p1 = sub.add_parser('index-bdd')
+    p1.add_argument('--bdd', default=str(DEFAULT_BDD))
+    p1.add_argument('--db', default=str(DEFAULT_DB))
+
+    p2 = sub.add_parser('lookup')
+    p2.add_argument('queries', nargs='+')
+    p2.add_argument('--db', default=str(DEFAULT_DB))
+
+    p3 = sub.add_parser('prepare')
+    p3.add_argument('mod_xml')
+    p3.add_argument('--work', required=True)
+    p3.add_argument('--db', default=str(DEFAULT_DB))
+    p3.add_argument('--chunk-words', type=int, default=4200)
+
+    p4 = sub.add_parser('build-glossary')
+    p4.add_argument('--work', required=True)
+
+    p5 = sub.add_parser('slice-glossary')
+    p5.add_argument('--work', required=True)
+    p5.add_argument('--chunk', required=True)
+    p5.add_argument('--db', default=str(DEFAULT_DB))
+
+    p6 = sub.add_parser('audit')
+    p6.add_argument('mod_xml')
+    p6.add_argument('--work', required=True)
+
+    p7 = sub.add_parser('apply')
+    p7.add_argument('mod_xml')
+    p7.add_argument('--work', required=True)
+    p7.add_argument('--force', action='store_true')
+
+    args = p.parse_args()
+    {
+        'index-bdd': cmd_index_bdd,
+        'lookup': cmd_lookup,
+        'prepare': cmd_prepare,
+        'build-glossary': cmd_build_glossary,
+        'slice-glossary': cmd_slice_glossary,
+        'audit': cmd_audit,
+        'apply': cmd_apply,
+    }[args.cmd](args)
+
+
+if __name__ == '__main__':
+    main()

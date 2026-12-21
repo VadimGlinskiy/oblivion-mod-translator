@@ -1,0 +1,7 @@
+data/*.sqlite
+data/*.db
+work/
+__pycache__/
+*.pyc
+*.orig
+*.bak
