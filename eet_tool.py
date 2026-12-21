@@ -14,6 +14,7 @@ Commands:
 """
 
 import argparse
+import gzip
 import json
 import re
 import shutil
@@ -25,7 +26,8 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 REPO_DIR = Path(__file__).resolve().parent
-DEFAULT_BDD = Path(r'D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml')
+BUNDLED_BDD_GZ = REPO_DIR / 'data' / 'BDD_Oblivion_Eng-Rus.xml.gz'
+DEFAULT_BDD = BUNDLED_BDD_GZ if BUNDLED_BDD_GZ.exists() else Path(r'D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml')
 DEFAULT_DB = REPO_DIR / 'data' / 'bdd.sqlite'
 
 FORBIDDEN_GLYPHS = set('ёЁ«»—–…“”‘’')
@@ -69,9 +71,7 @@ def strip_noisy_comm(comm: str) -> str:
 # ============================================================================
 # 1. index-bdd
 # ============================================================================
-def cmd_index_bdd(args):
-    bdd_path = Path(args.bdd)
-    db_path = Path(args.db)
+def _index_bdd_file(bdd_path: Path, db_path: Path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
         db_path.unlink()
@@ -92,21 +92,23 @@ def cmd_index_bdd(args):
 
     batch = []
     total = 0
-    for _, elem in ET.iterparse(str(bdd_path), events=('end',)):
-        if elem.tag == 'BDD':
-            g = elem.findtext('GRUP') or ''
-            c = elem.findtext('CHAMP') or ''
-            ed = elem.findtext('EDID') or ''
-            o = elem.findtext('ORIGINAL') or ''
-            t = elem.findtext('TRADUIT') or ''
-            on = norm_text(o)
-            if on and t.strip() and o.strip() != t.strip():
-                batch.append((g, c, ed, o, on, on.lower(), t))
-                total += 1
-                if len(batch) >= 5000:
-                    cur.executemany('INSERT INTO bdd VALUES (?,?,?,?,?,?,?)', batch)
-                    batch.clear()
-            elem.clear()
+    opener = gzip.open if bdd_path.suffix.lower() == '.gz' else open
+    with opener(str(bdd_path), 'rb') as fh:
+        for _, elem in ET.iterparse(fh, events=('end',)):
+            if elem.tag == 'BDD':
+                g = elem.findtext('GRUP') or ''
+                c = elem.findtext('CHAMP') or ''
+                ed = elem.findtext('EDID') or ''
+                o = elem.findtext('ORIGINAL') or ''
+                t = elem.findtext('TRADUIT') or ''
+                on = norm_text(o)
+                if on and t.strip() and o.strip() != t.strip():
+                    batch.append((g, c, ed, o, on, on.lower(), t))
+                    total += 1
+                    if len(batch) >= 5000:
+                        cur.executemany('INSERT INTO bdd VALUES (?,?,?,?,?,?,?)', batch)
+                        batch.clear()
+                elem.clear()
     if batch:
         cur.executemany('INSERT INTO bdd VALUES (?,?,?,?,?,?,?)', batch)
 
@@ -118,11 +120,24 @@ def cmd_index_bdd(args):
     print(f'Indexed {total:,} 1C BDD entries -> {db_path} ({db_path.stat().st_size:,} bytes)')
 
 
+def _ensure_db(db_path: Path):
+    if db_path.exists():
+        return
+    if db_path.resolve() == DEFAULT_DB.resolve() and BUNDLED_BDD_GZ.exists():
+        print(f'First run: building {db_path} from bundled {BUNDLED_BDD_GZ.name}...')
+        _index_bdd_file(BUNDLED_BDD_GZ, db_path)
+
+
+def cmd_index_bdd(args):
+    _index_bdd_file(Path(args.bdd), Path(args.db))
+
+
 # ============================================================================
 # 2. lookup
 # ============================================================================
 def cmd_lookup(args):
     db_path = Path(args.db)
+    _ensure_db(db_path)
     if not db_path.exists():
         sys.exit(f'BDD SQLite not found: {db_path}. Run `index-bdd` first.')
     conn = sqlite3.connect(str(db_path))
@@ -151,6 +166,7 @@ def cmd_lookup(args):
 # ============================================================================
 def _load_bdd_dicts(db_path: Path):
     exact, gcn, term_map = {}, {}, {}
+    _ensure_db(db_path)
     if not db_path.exists():
         return exact, gcn, term_map
     conn = sqlite3.connect(str(db_path))

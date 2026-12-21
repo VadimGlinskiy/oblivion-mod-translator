@@ -54,6 +54,7 @@ python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translat
 - `apply` backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**) so the user can review lines in ESP-ESM Translator before confirming. It then verifies post-write XML integrity.
 
 ## 3. Re-indexing 1C BDD (only if BDD XML changes)
+The 1C database is bundled at `D:\Projects\oblivion-mod-translator\data\BDD_Oblivion_Eng-Rus.xml.gz` and auto-indexes into `data\bdd.sqlite` on first run. To use a different BDD XML/GZ:
 ```powershell
-python $TOOL index-bdd --bdd "D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml"
+python $TOOL index-bdd --bdd "<path_to_BDD.xml_or_xml.gz>"
 ```

@@ -67,12 +67,14 @@ git clone https://github.com/VadimGlinskiy/oblivion-mod-translator.git D:\Projec
 ```
 *(Если папка другая — просто подставь свой путь в `SKILL.md`.)*
 
-### Шаг 2. Один раз проиндексируй эталонную базу 1С
-Укажи путь к своему `BDD_Oblivion_Eng-Rus.xml` из папки `BDD` в ESP-ESM Translator:
+### Шаг 2. База 1С уже внутри!
+В репозитории уже лежит сжатая база `data/BDD_Oblivion_Eng-Rus.xml.gz` (~5.8 МБ, **51 369 записей 1С**).  
+При первом запуске `lookup` или `prepare` скрипт **сам** распакует и соберет быстрый индекс `data/bdd.sqlite` — ничего качать и настраивать вручную не нужно.
+
+*(Если захочешь подключить свою базу BDD от другого издания или игры, например Skyrim/Fallout, можно пересобрать индекс вручную:)*
 ```powershell
-python D:\Projects\oblivion-mod-translator\eet_tool.py index-bdd --bdd "D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml"
+python D:\Projects\oblivion-mod-translator\eet_tool.py index-bdd --bdd "ПУТЬ_К_BDD.xml"
 ```
-За пару секунд создастся быстрый файл `data/bdd.sqlite` (~51 000 записей 1С). Больше этот шаг повторять не нужно.
 
 ### Шаг 3. Подключи скилл для своей нейросети / агента
 Скопируй файл [SKILL.md](SKILL.md) в папку глобальных скиллов твоего ИИ-агента (Antigravity, OpenCode, Claude Code и др.), например:
