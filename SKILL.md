@@ -24,7 +24,7 @@ Run commands with `TOOL="D:\Projects\oblivion-mod-translator\eet_tool.py"`.
 python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - If `prepare` reports a truncated/malformed XML, stop and ask the user to re-export from ESP-ESM Translator.
-- Check `work/<ModName>/status_issues.json` (contains ALL `STATUS=80` fuzzy matches plus any broken `STATUS=98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and save reviewed/fixed entries to `work/<ModName>/out/status_fixes.json`. Clean `STATUS=98` BDD matches are automatically promoted to `99` by `apply`.
+- Check `work/<ModName>/status_issues.json` (contains ALL `STATUS=80` fuzzy matches plus any broken `STATUS=98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and save reviewed/fixed entries to `work/<ModName>/out/status_fixes.json`. Do NOT auto-promote `STATUS=98` to green (`99`).
 
 ### Step B — Translate Entities First & Lock Glossary
 - Translate `chunks/ent_*.txt` -> save `{ "<idx>": "<Russian>" }` to `out/ent_*.json`.
@@ -51,7 +51,7 @@ python $TOOL audit "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translat
 python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines).
-- `apply` backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags, setting `<STATUS>99</STATUS>`), and verifies post-write XML integrity.
+- `apply` backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**) so the user can review lines in ESP-ESM Translator before confirming. It then verifies post-write XML integrity.
 
 ## 3. Re-indexing 1C BDD (only if BDD XML changes)
 ```powershell

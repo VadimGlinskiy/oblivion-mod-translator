@@ -601,7 +601,8 @@ def cmd_apply(args):
     trad_pat = re.compile(r'(<TRADUIT\s*/>|<TRADUIT>.*?</TRADUIT>)', flags=re.S)
     stat_pat = re.compile(r'<STATUS>(-?\d+)</STATUS>')
 
-    out_parts, last_pos, updated, promoted_98 = [], 0, 0, 0
+    out_parts, last_pos, updated = [], 0, 0
+    target_status = str(args.status)
     for idx, m in enumerate(matches):
         out_parts.append(raw[last_pos:m.start()])
         block = m.group(0)
@@ -610,15 +611,10 @@ def cmd_apply(args):
             esc = escape(txt)
             nb, nt = trad_pat.subn(lambda _: f'<TRADUIT>{esc}</TRADUIT>', block, count=1)
             assert nt == 1
-            nb, ns = stat_pat.subn('<STATUS>99</STATUS>', nb, count=1)
+            nb, ns = stat_pat.subn(f'<STATUS>{target_status}</STATUS>', nb, count=1)
             assert ns == 1
             out_parts.append(nb)
             updated += 1
-        elif (esps[idx].findtext('STATUS') or '') == '98':
-            nb, ns = stat_pat.subn('<STATUS>99</STATUS>', block, count=1)
-            assert ns == 1
-            out_parts.append(nb)
-            promoted_98 += 1
         else:
             out_parts.append(block)
         last_pos = m.end()
@@ -634,7 +630,7 @@ def cmd_apply(args):
     for i, (oe, ne) in enumerate(zip(esps, new_esps)):
         for tag in preserved:
             assert oe.findtext(tag) == ne.findtext(tag), f'Tag {tag} mutated at {i}!'
-    print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated}, promoted STATUS=98->99: {promoted_98}, BOM={has_bom})')
+    print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated} entries -> STATUS={target_status}, BOM={has_bom})')
 
 
 def main():
@@ -670,6 +666,7 @@ def main():
     p7 = sub.add_parser('apply')
     p7.add_argument('mod_xml')
     p7.add_argument('--work', required=True)
+    p7.add_argument('--status', type=int, default=50, help='EET4 STATUS for translated lines (default 50 = under review, NOT 99 validated/green)')
     p7.add_argument('--force', action='store_true')
 
     args = p.parse_args()
