@@ -667,7 +667,7 @@ def _slice_one(work_dir: Path, chunk_name: str, db_path: Path):
     # 2. Match against 1C BDD lore terms (only terms actually present in this chunk!)
     _, _, bdd_terms = _load_bdd_dicts(db_path, need=('terms',))
     for ol, (orig, trad, g) in bdd_terms.items():
-        if ol not in hits and len(ol) >= 4 and ol in chunk_lower:
+        if ol not in hits and (len(ol) >= 6 or ' ' in ol) and ol in chunk_lower:
             if re.search(r'(?<!\w)' + re.escape(ol) + r'(?!\w)', chunk_lower):
                 hits[ol] = {'orig': orig, 'ru': trad, 'grup': f'1C:{g}', 'sex': ''}
 

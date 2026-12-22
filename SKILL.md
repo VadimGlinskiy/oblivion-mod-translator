@@ -40,11 +40,11 @@ python $TOOL build-glossary --work "D:\Projects\oblivion-mod-translator\work\<Mo
 python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - Translate `quests.txt` -> `out/quests.json` AND write a short `work/<ModName>/PLOT_SUMMARY.md` (~50-80 lines) so dialogue translators have full story context.
-- Translate each chunk directly (`scripts`, `books_*`, `dial_*`) — do NOT spawn subagents unless the user explicitly asks. For each chunk, use ONLY:
+- Small/medium mods (`<= ~1,000` entries): translate each chunk directly in one session (`scripts`, `books_*`, `dial_*`). Large mods (`> ~1,000` entries): translate chunks in isolated contexts/subagents (verify `out/<chunk>.json` exists on disk after each!) so context never balloons `Cache read`. For each chunk, use ONLY:
   1. `chunks/<name>_glossary.md` (micro-glossary, NOT the full glossary!)
   2. `PLOT_SUMMARY.md` (for dialogues)
   3. `chunks/<name>.txt` (or `.json` for books; if a book has `1c_ref`, also read `chunks/<name>_1c_refs.json` and reuse the 1C translation, adapting only tags/edits)
-  4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`). Keep each chunk lean: **1 read -> 1 JSON write -> 1 check** (no per-paragraph edit/check loops).
+  4. Strict rules from Section 1 (keep player gender neutral on the **first pass** to avoid `audit` rework!); output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`). Keep each chunk lean: **1 read -> 1 JSON write -> 1 check** (no per-paragraph edit/check loops).
 
 ### Step D — Audit & Write Final XML
 ```powershell
