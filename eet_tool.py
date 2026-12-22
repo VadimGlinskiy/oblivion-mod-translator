@@ -36,8 +36,9 @@ FORBIDDEN_GLYPHS = set('ёЁ«»—–…“”‘’')
 ENTITY_GROUPS = {
     'NPC_', 'CELL', 'WRLD', 'REGN', 'CREA', 'FACT', 'CLAS', 'RACE',
     'ACTI', 'CONT', 'DOOR', 'FURN', 'REFR', 'KEYM', 'ARMO', 'CLOT',
-    'WEAP', 'AMMO', 'SPEL', 'MISC', 'ALCH', 'FLOR', 'INGR', 'EYES',
-    'LIGH', 'GMST', 'LSCR',
+    'WEAP', 'AMMO', 'SPEL', 'ENCH', 'MGEF', 'BSGN', 'SGST', 'SLGM',
+    'APPA', 'MISC', 'ALCH', 'FLOR', 'INGR', 'EYES', 'HAIR', 'LIGH',
+    'GMST', 'LSCR',
 }
 INTERNAL_EMPTY_DIALS = {
     'HELLO', 'GOODBYE', 'GREETING', 'ServiceRefusal', 'Question',
