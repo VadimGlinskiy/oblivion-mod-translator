@@ -121,12 +121,6 @@ python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 - В диалогах к игроку на «ты» («вы» только если людей несколько).
 - Про игрока не пишем в мужском или женском роде — держим нейтрально.
 
-## Тесты
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
 ## Лицензия
 
 [Apache 2.0](LICENSE)
