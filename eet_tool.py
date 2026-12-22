@@ -9,6 +9,8 @@ Commands:
   prepare <mod.xml> --work <dir>            Validate XML, auto-match 1C BDD, deduplicate, emit compact chunks.
   build-glossary --work <dir>               Compile locked glossary.json & GLOSSARY.md from entity outputs.
   slice-glossary --work <dir> --chunk NAME  Emit micro-glossary with ONLY terms appearing in the given chunk.
+  slice-all --work <dir>                    Emit micro-glossaries for all non-entity chunks at once.
+  tm-import <mod.xml> [--db PATH]           Import translated pairs into cross-mod tm.sqlite.
   audit <mod.xml> --work <dir>              Run full QA audit (coverage, cp1251, 1C glyphs, HTML tags, gender).
   apply <mod.xml> --work <dir>              Safely write translations into XML (preserving BOM/CRLF/tags).
 """
@@ -66,6 +68,73 @@ def strip_noisy_comm(comm: str) -> str:
             continue
         kept.append(l)
     return ' | '.join(kept)
+
+
+_FORMID_BRACKET = re.compile(r'\s*\[[0-9A-Fa-f]{8}\]')
+_FORMID_PAREN = re.compile(r'\(\[[0-9A-Fa-f]{8}\]')
+_COMM_SUFFIX = re.compile(r'\s*\((?:mod|file)\)\s*', re.I)
+_SCTX_KEEP = re.compile(r'(?i)(setstage|addtopic|additem|removeitem|moddisposition|setav|forcegreet|messagebox|\bsay\b|disposition|reward|gold)')
+
+
+def _clean_comm_value(v: str) -> str:
+    v = _FORMID_BRACKET.sub('', v or '')
+    v = _FORMID_PAREN.sub('(', v)
+    v = _COMM_SUFFIX.sub('', v)
+    return re.sub(r'\s+', ' ', v).strip(' ()')
+
+
+def _parse_comm(comm: str) -> dict:
+    d = {}
+    for part in (comm or '').split(' | '):
+        if ' : ' in part:
+            k, v = part.split(' : ', 1)
+        elif ':' in part:
+            k, v = part.split(':', 1)
+        else:
+            continue
+        d.setdefault(k.strip(), []).append(v.strip())
+    return d
+
+
+def _short_quest(q: str) -> str:
+    q = q or ''
+    q = re.sub(r'\(\[[0-9A-Fa-f]{8}\]\s*([^)]*)\)', r'\1', q)
+    q = _FORMID_BRACKET.sub('', q)
+    return re.sub(r'\s+', ' ', q).strip(' ()')
+
+
+def _compact_meta(comm: str, header_quest: str = '') -> str:
+    """Compress COMMENTAIRE to `Name | F | Race | Anger` (FormID and Quest dropped)."""
+    d = _parse_comm(comm)
+    bits = []
+    npcs = [_clean_comm_value(x) for x in d.get('NPC', [])]
+    npcs = [x for x in npcs if x]
+    if len(npcs) == 1:
+        bits.append(npcs[0])
+    elif len(npcs) > 1:
+        bits.append('MULTI (%d NPC)' % len(npcs))
+    sex = (d.get('Sex') or [''])[0]
+    sx = {'Мужчина': 'M', 'Женщина': 'F', 'Male': 'M', 'Female': 'F'}.get(sex)
+    if sx:
+        bits.append(sx)
+    race = (d.get('Race') or [''])[0]
+    if race:
+        bits.append(race)
+    emo = (d.get('EmotionType') or [''])[0]
+    if emo:
+        bits.append(emo)
+    q = _short_quest((d.get('Quest') or [''])[0])
+    if q and q != _short_quest(header_quest):
+        bits.append('Q:' + q)
+    return ' | '.join(bits)
+
+
+def _meaningful_sctx(sctx: str) -> str:
+    if not sctx:
+        return ''
+    lines = [l.strip() for l in re.split(r'\s*;\s*', sctx) if l.strip()]
+    keep = [l for l in lines if _SCTX_KEEP.search(l)]
+    return ' ; '.join(keep)[:120]
 
 
 # ============================================================================
@@ -164,23 +233,40 @@ def cmd_lookup(args):
 # ============================================================================
 # 3. prepare
 # ============================================================================
-def _load_bdd_dicts(db_path: Path):
-    exact, gcn, term_map = {}, {}, {}
+_BDD_CACHE = {}
+
+
+def _load_bdd_dicts(db_path: Path, need=('exact', 'gcn', 'terms')):
+    """Load (and memoize) the 1C lookup maps from bdd.sqlite.
+
+    `need` limits which maps are built: prepare only needs exact/gcn,
+    slice-glossary only needs terms.
+    """
     _ensure_db(db_path)
     if not db_path.exists():
-        return exact, gcn, term_map
+        return {}, {}, {}
+    mtime = db_path.stat().st_mtime
+    cache_key = (str(db_path.resolve()), mtime, tuple(sorted(need)))
+    if cache_key in _BDD_CACHE:
+        return _BDD_CACHE[cache_key]
+
+    exact, gcn, term_map = {}, {}, {}
     conn = sqlite3.connect(str(db_path))
     cur = conn.cursor()
     for g, c, ed, on, trad in cur.execute('SELECT grup, champ, edid, orig_norm, trad FROM bdd'):
         if has_forbidden(trad):
             continue
-        exact.setdefault((g, c, ed, on), trad)
-        gcn.setdefault((g, c, on), trad)
-        if g in ('NPC_', 'CELL', 'WRLD', 'REGN', 'FACT', 'BOOK', 'WEAP', 'ARMO', 'CLOT', 'SPEL', 'ALCH', 'CREA', 'QUST') and c in ('FULL', 'RDMP'):
+        if 'exact' in need:
+            exact.setdefault((g, c, ed, on), trad)
+        if 'gcn' in need:
+            gcn.setdefault((g, c, on), trad)
+        if 'terms' in need and g in ('NPC_', 'CELL', 'WRLD', 'REGN', 'FACT', 'BOOK', 'WEAP', 'ARMO', 'CLOT', 'SPEL', 'ALCH', 'CREA', 'QUST') and c in ('FULL', 'RDMP'):
             if 3 <= len(on) <= 55:
                 term_map.setdefault(on.lower(), (on, trad.replace('~', ''), g))
     conn.close()
-    return exact, gcn, term_map
+    result = (exact, gcn, term_map)
+    _BDD_CACHE[cache_key] = result
+    return result
 
 
 def cmd_prepare(args):
@@ -204,7 +290,10 @@ def cmd_prepare(args):
     except ET.ParseError as ex:
         sys.exit(f'ERROR: XML is truncated or malformed! ({ex}) Re-export from ESP-ESM Translator.')
 
-    bdd_exact, bdd_gcn, _ = _load_bdd_dicts(Path(args.db))
+    bdd_exact, bdd_gcn, _ = _load_bdd_dicts(Path(args.db), need=('exact', 'gcn'))
+    tm_path = Path(args.tm) if getattr(args, 'tm', None) else REPO_DIR / 'data' / 'tm.sqlite'
+    tm = _load_tm(tm_path)
+    tm_auto, tm_skipped = {}, 0
 
     # Build title lookup maps for QUST and BOOK
     q_titles = {e.findtext('ID'): (e.findtext('ORIGINAL') or '') for e in esps if e.findtext('GRUP') == 'QUST' and e.findtext('CHAMP') == 'FULL'}
@@ -250,6 +339,16 @@ def cmd_prepare(args):
             bdd_auto[str(i)] = hit
             continue
 
+        # Then the local cross-mod translation memory (exact grup/champ/normalized text).
+        tm_hit = tm.get((g, c, on)) if tm else None
+        if tm_hit:
+            # An INFO line is reusable only if it has no PC/speaker gender forms.
+            if g == 'INFO' and c == 'NAM1' and _tm_unsafe(tm_hit):
+                tm_skipped += 1
+            else:
+                tm_auto[str(i)] = tm_hit
+                continue
+
         comm_clean = strip_noisy_comm(e.findtext('COMMENTAIRE') or '')
         if g in ENTITY_GROUPS or (g in ('BOOK', 'QUST') and c == 'FULL'):
             ent_items.append({'idx': i, 'grup': g, 'champ': c, 'edid': ed, 'orig': o, 'comm': comm_clean})
@@ -278,13 +377,13 @@ def cmd_prepare(args):
                 dial_units.append({'quest': dom_q, 'entries': cur_entries, 'words': w})
             cur_entries = [{
                 'idx': i, 'grup': 'DIAL', 'edid': ed, 'orig': o,
-                'trad': e.findtext('TRADUIT') or '', 'translate': (s == '0' and str(i) not in bdd_auto), 'quest': ''
+                'trad': e.findtext('TRADUIT') or '', 'translate': (s == '0' and str(i) not in bdd_auto and str(i) not in tm_auto), 'quest': ''
             }]
         elif g == 'INFO' and c == 'NAM1':
             comm_clean = strip_noisy_comm(e.findtext('COMMENTAIRE') or '')
             mq = re.search(r'Quest : ([^|]+)', comm_clean)
             q = mq.group(1).strip() if mq else ''
-            need_tr = (s == '0' and str(i) not in bdd_auto)
+            need_tr = (s == '0' and str(i) not in bdd_auto and str(i) not in tm_auto)
             if need_tr:
                 # Deduplicate identical INFO lines spoken by the exact same NPC
                 mnpc = re.search(r'NPC : ([^|]+)', comm_clean)
@@ -335,6 +434,7 @@ def cmd_prepare(args):
 
     # Save metadata & auto-matched files
     (out_dir / '_bdd_auto.json').write_text(json.dumps(bdd_auto, ensure_ascii=False, indent=2), encoding='utf-8')
+    (out_dir / '_tm_auto.json').write_text(json.dumps(tm_auto, ensure_ascii=False, indent=2), encoding='utf-8')
     (work_dir / 'dups.json').write_text(json.dumps(dups_map, ensure_ascii=False, indent=2), encoding='utf-8')
     (work_dir / 'status_issues.json').write_text(json.dumps(status_issues, ensure_ascii=False, indent=2), encoding='utf-8')
 
@@ -345,6 +445,8 @@ def cmd_prepare(args):
         'bom': has_bom,
         'crlf': has_crlf,
         'bdd_auto': len(bdd_auto),
+        'tm_auto': len(tm_auto),
+        'tm_skipped': tm_skipped,
         'deduplicated': len(dups_map),
         'status_issues': len(status_issues),
         'chunks': {},
@@ -412,7 +514,7 @@ def cmd_prepare(args):
         lines = []
         tr_idxs = []
         for u in batch:
-            lines.append(f"\n## QUEST: {u['quest']}")
+            lines.append(f"\n## QUEST: {_short_quest(u['quest']) or '(General)'}")
             for x in u['entries']:
                 tag = '' if x['translate'] else '[CTX] '
                 if x['translate']:
@@ -420,15 +522,19 @@ def cmd_prepare(args):
                 if x['grup'] == 'DIAL':
                     lines.append(f"{tag}[{x['idx']}] DIAL ({x['edid']}): {x['orig']}")
                 else:
-                    sctx = f" | SCTX: {x['sctx']}" if x.get('sctx') else ''
-                    lines.append(f"{tag}[{x['idx']}] ({x['comm']}{sctx}): {x['orig']}")
+                    meta = _compact_meta(x.get('comm', ''), u['quest'])
+                    sctx = _meaningful_sctx(x.get('sctx', ''))
+                    head = ' | '.join(p for p in (meta, ('SCTX: ' + sctx) if sctx else '') if p)
+                    lines.append(f"{tag}[{x['idx']}] {head}: {x['orig']}" if head else f"{tag}[{x['idx']}]: {x['orig']}")
         (chunks_dir / f'{name}.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
         (chunks_dir / f'{name}.keys.json').write_text(json.dumps(tr_idxs), encoding='utf-8')
         manifest['chunks'][name] = {'type': 'dialogue', 'count': len(tr_idxs), 'words': dw}
 
     (work_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
     print(f"Prepared {mod_path.name} -> {work_dir}")
-    print(f"  Total ESP: {len(esps)} | Auto-1C: {len(bdd_auto)} | Deduped: {len(dups_map)} | Status80/98 issues: {len(status_issues)}")
+    print(f"  Total ESP: {len(esps)} | Auto-1C: {len(bdd_auto)} | Auto-TM: {len(tm_auto)} | Deduped: {len(dups_map)} | Status80/98 issues: {len(status_issues)}")
+    if tm_skipped:
+        print(f"  TM skipped for INFO.NAM1 (unsafe gender/context): {tm_skipped}")
     for k, v in manifest['chunks'].items():
         print(f"  chunk {k:12}: {v['count']:4} entries ({v['words']:,} words)")
 
@@ -470,14 +576,10 @@ def cmd_build_glossary(args):
 
 
 # ============================================================================
-# 5. slice-glossary (THE BIG TOKEN SAVER!)
+# 5. slice-glossary / slice-all (THE BIG TOKEN SAVER!)
 # ============================================================================
-def cmd_slice_glossary(args):
-    work_dir = Path(args.work)
+def _slice_one(work_dir: Path, chunk_name: str, db_path: Path):
     chunks_dir = work_dir / 'chunks'
-    chunk_name = args.chunk
-
-    # Read chunk text
     txt_file = chunks_dir / f'{chunk_name}.txt'
     json_file = chunks_dir / f'{chunk_name}.json'
     if txt_file.exists():
@@ -485,7 +587,7 @@ def cmd_slice_glossary(args):
     elif json_file.exists():
         chunk_text = json_file.read_text(encoding='utf-8')
     else:
-        sys.exit(f'Chunk not found: {chunk_name}')
+        return None
 
     chunk_lower = chunk_text.lower()
     hits = {}
@@ -499,7 +601,7 @@ def cmd_slice_glossary(args):
                 hits[ol] = info
 
     # 2. Match against 1C BDD lore terms (only terms actually present in this chunk!)
-    _, _, bdd_terms = _load_bdd_dicts(Path(args.db))
+    _, _, bdd_terms = _load_bdd_dicts(db_path, need=('terms',))
     for ol, (orig, trad, g) in bdd_terms.items():
         if ol not in hits and len(ol) >= 4 and ol in chunk_lower:
             if re.search(r'(?<!\w)' + re.escape(ol) + r'(?!\w)', chunk_lower):
@@ -512,11 +614,90 @@ def cmd_slice_glossary(args):
 
     out_path = chunks_dir / f'{chunk_name}_glossary.md'
     out_path.write_text('\n'.join(out_md) + '\n', encoding='utf-8')
-    print(f'Sliced micro-glossary for {chunk_name}: {len(hits)} terms -> {out_path} ({out_path.stat().st_size:,} bytes)')
+    return len(hits), out_path.stat().st_size
+
+
+def cmd_slice_glossary(args):
+    res = _slice_one(Path(args.work), args.chunk, Path(args.db))
+    if res is None:
+        sys.exit(f'Chunk not found: {args.chunk}')
+    cnt, size = res
+    out_path = Path(args.work) / 'chunks' / f'{args.chunk}_glossary.md'
+    print(f'Sliced micro-glossary for {args.chunk}: {cnt} terms -> {out_path} ({size:,} bytes)')
+
+
+def cmd_slice_all(args):
+    work_dir = Path(args.work)
+    manifest = json.loads((work_dir / 'manifest.json').read_text(encoding='utf-8'))
+    names = [n for n in manifest['chunks'] if not n.startswith('ent_')]
+    total_terms = 0
+    done = 0
+    for name in names:
+        res = _slice_one(work_dir, name, Path(args.db))
+        if res is None:
+            continue
+        cnt, size = res
+        total_terms += cnt
+        done += 1
+        print(f'{name:12} {cnt:4} terms {size:7,} bytes')
+    print(f'slice-all: {done} chunks, {total_terms} terms total')
 
 
 # ============================================================================
-# 6. audit & 7. apply
+# 6. tm-import (cross-mod translation memory)
+# ============================================================================
+def _load_tm(db_path: Path) -> dict:
+    if not db_path.exists():
+        return {}
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute('SELECT grup, champ, orig_norm, trad FROM tm').fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    finally:
+        conn.close()
+    return {(g, c, o): t for g, c, o, t in rows}
+
+
+def cmd_tm_import(args):
+    db_path = Path(args.db)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    esps = ET.parse(args.mod_xml).getroot().findall('ESP')
+    min_status = int(args.min_status)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute('CREATE TABLE IF NOT EXISTS tm (grup TEXT, champ TEXT, orig_norm TEXT, trad TEXT, PRIMARY KEY (grup, champ, orig_norm))')
+    added = skipped = 0
+    for e in esps:
+        s = e.findtext('STATUS') or ''
+        try:
+            if int(s) < min_status:
+                continue
+        except ValueError:
+            continue
+        orig = e.findtext('ORIGINAL') or ''
+        trad = e.findtext('TRADUIT') or ''
+        if not trad.strip() or norm_text(trad) == norm_text(orig):
+            skipped += 1
+            continue
+        if has_forbidden(trad):
+            skipped += 1
+            continue
+        try:
+            trad.encode('cp1251')
+        except UnicodeEncodeError:
+            skipped += 1
+            continue
+        conn.execute('INSERT OR REPLACE INTO tm VALUES (?,?,?,?)',
+                     (e.findtext('GRUP') or '', e.findtext('CHAMP') or '', norm_text(orig), trad))
+        added += 1
+    conn.commit()
+    total = conn.execute('SELECT count(*) FROM tm').fetchone()[0]
+    conn.close()
+    print(f'tm-import: +{added} pairs ({skipped} skipped), {total} total -> {db_path}')
+
+
+# ============================================================================
+# 7. audit & 8. apply
 # ============================================================================
 def _load_all_outputs(work_dir: Path):
     out_dir = work_dir / 'out'
@@ -533,6 +714,84 @@ def _load_all_outputs(work_dir: Path):
     return merged
 
 
+_SECOND_SUBJECT = re.compile(r'\bты\b', re.I)
+_FIRST = re.compile(r'\bя\b', re.I)
+_THIRD = re.compile(r'\b(?:он|она|они|его|ее|ей|ему|их|им)\b', re.I)
+_GENDERED_PAST = re.compile(r'\b[а-яА-Я]+(?:л|ла|лся|лась|ел|ела|ил|ила|ал|ала|ул|ула|ыл|ыла|нул|нула)\b')
+_MASC_SHORT = re.compile(r'\b(?:готов|должен|рад|уверен|обязан|способен|вынужден|виноват|прав|доволен|нужен)\b', re.I)
+_FEM_SHORT = re.compile(r'\b(?:готова|должна|рада|уверена|обязана|способна|вынуждена|виновата|права|довольна|нужна)\b', re.I)
+_GENDERED_SHORT = re.compile(r'\b(?:готов|готова|должен|должна|рад|рада|уверен|уверена|обязан|обязана|способен|способна|вынужден|вынуждена|виноват|виновата|прав|права|доволен|довольна|нужен|нужна)\b', re.I)
+
+
+def _form_gender(word: str) -> str:
+    w = (word or '').lower()
+    if _FEM_SHORT.fullmatch(w) or w.endswith(('лась', 'ла')):
+        return 'F'
+    if _MASC_SHORT.fullmatch(w) or w.endswith(('лся', 'л')):
+        return 'M'
+    return ''
+
+
+def _speaker_sex(comm: str) -> str:
+    d = _parse_comm(comm)
+    npcs = [x for x in d.get('NPC', []) if x]
+    sexes = [x for x in d.get('Sex', []) if x]
+    if len(npcs) > 1 or len(sexes) > 1:
+        return 'MULTI'
+    s = ' '.join(sexes).lower()
+    if 'женщина' in s or 'female' in s:
+        return 'F'
+    if 'мужчина' in s or 'male' in s:
+        return 'M'
+    return 'U'
+
+
+def _gender_issues(text: str, grup: str, comm: str = '') -> list:
+    """Heuristically flag gendered forms that may refer to the player character.
+
+    Returns a list of (kind, context).  INFO.NAM1 is spoken by an NPC: only
+    nominative "ты" can point at the PC, while 1st person is the speaker (and is
+    flagged only for multi-speaker lines or when it contradicts a known sex).
+    QUST.CNAM (journal) and DIAL.FULL (player lines) use 1st person for the PC.
+    """
+    hits = []
+
+    def scan(rx, kind, sex=None):
+        for m in rx.finditer(text):
+            window = text[m.end():m.end() + 70]
+            cut = re.split(r'[.!?;]', window, maxsplit=1)[0]
+            cand = _GENDERED_PAST.search(cut) or _GENDERED_SHORT.search(cut)
+            if not cand:
+                continue
+            before = cut[:cand.start()]
+            if _THIRD.search(before):
+                continue
+            # the grammatical subject switched to the other participant
+            if rx is _SECOND_SUBJECT and _FIRST.search(before):
+                continue
+            if rx is _FIRST and _SECOND_SUBJECT.search(before):
+                continue
+            if sex in ('M', 'F') and _form_gender(cand.group(0)) == sex:
+                continue
+            hits.append((kind, text[max(0, m.start() - 20):m.end() + cand.end() + 10].replace('\n', ' ')))
+
+    if grup == 'INFO':
+        scan(_SECOND_SUBJECT, '2nd-PC')
+        sx = _speaker_sex(comm)
+        if sx == 'MULTI':
+            scan(_FIRST, '1st-MULTI')
+        elif sx in ('M', 'F'):
+            scan(_FIRST, '1st-SPK', sex=sx)
+    elif grup in ('QUST', 'DIAL'):
+        scan(_FIRST, '1st-PC')
+    return hits
+
+
+def _tm_unsafe(text: str) -> bool:
+    """True when a TM line contains gendered 1st/2nd-person forms (unsafe for INFO reuse)."""
+    return bool(_gender_issues(text, 'INFO', '') or _gender_issues(text, 'QUST', ''))
+
+
 def run_audit(work_dir: Path):
     backup = work_dir / 'orig_backup.xml'
     esps = ET.parse(backup).getroot().findall('ESP')
@@ -540,7 +799,6 @@ def run_audit(work_dir: Path):
 
     missing, glyph_err, cp_err, space_err, tag_err, vy_err, ya_err, unreviewed_80 = [], [], [], [], [], [], [], []
     vy_pat = re.compile(r'\b(вы|вас|вам|вами|ваш\w*)\b', re.I)
-    ya_pat = re.compile(r'\bя\b[^.,!?;:]{0,30}\b[а-я]+(?:ал|ил|ел|ул|ол|лся|лась|ла)\b', re.I)
 
     for i, e in enumerate(esps):
         g, c, s = e.findtext('GRUP') or '', e.findtext('CHAMP') or '', e.findtext('STATUS') or ''
@@ -573,8 +831,9 @@ def run_audit(work_dir: Path):
                 tag_err.append((i, ed, len(TAG_PAT.findall(o)), len(TAG_PAT.findall(t))))
         if i in merged and g in ('DIAL', 'INFO') and vy_pat.search(t):
             vy_err.append((i, g, t[:100]))
-        if i in merged and ((g == 'QUST' and c == 'CNAM') or (g == 'DIAL' and c == 'FULL')) and ya_pat.search(t):
-            ya_err.append((i, g, c, t[:100]))
+        if i in merged and g in ('INFO', 'QUST', 'DIAL'):
+            for kind, hit in _gender_issues(t, g, e.findtext('COMMENTAIRE') or ''):
+                ya_err.append((i, g, c, kind, hit))
 
     print(f'=== AUDIT REPORT ({len(merged)} merged / {len(esps)} total ESP) ===')
     print(f'  Missing translations : {len(missing)}')
@@ -591,7 +850,7 @@ def run_audit(work_dir: Path):
     for x in unreviewed_80[:10]: print('    S80:', x)
     print(f'  Dialogue "вы/вас"    : {len(vy_err)} (verify plural!)')
     for x in vy_err[:10]: print('    VY:', x)
-    print(f'  Player "я + past"    : {len(ya_err)} (verify gender!)')
+    print(f'  Player-gender suspects: {len(ya_err)} (verify manually!)')
     for x in ya_err[:10]: print('    YA:', x)
     return esps, merged, (missing, glyph_err, cp_err, space_err, unreviewed_80)
 
@@ -665,6 +924,7 @@ def main():
     p3.add_argument('mod_xml')
     p3.add_argument('--work', required=True)
     p3.add_argument('--db', default=str(DEFAULT_DB))
+    p3.add_argument('--tm', default=None, help='translation memory sqlite (default: data/tm.sqlite if it exists)')
     p3.add_argument('--chunk-words', type=int, default=4200)
 
     p4 = sub.add_parser('build-glossary')
@@ -674,6 +934,15 @@ def main():
     p5.add_argument('--work', required=True)
     p5.add_argument('--chunk', required=True)
     p5.add_argument('--db', default=str(DEFAULT_DB))
+
+    p5b = sub.add_parser('slice-all')
+    p5b.add_argument('--work', required=True)
+    p5b.add_argument('--db', default=str(DEFAULT_DB))
+
+    p8 = sub.add_parser('tm-import')
+    p8.add_argument('mod_xml')
+    p8.add_argument('--db', default=str(REPO_DIR / 'data' / 'tm.sqlite'))
+    p8.add_argument('--min-status', type=int, default=50)
 
     p6 = sub.add_parser('audit')
     p6.add_argument('mod_xml')
@@ -692,6 +961,8 @@ def main():
         'prepare': cmd_prepare,
         'build-glossary': cmd_build_glossary,
         'slice-glossary': cmd_slice_glossary,
+        'slice-all': cmd_slice_all,
+        'tm-import': cmd_tm_import,
         'audit': cmd_audit,
         'apply': cmd_apply,
     }[args.cmd](args)

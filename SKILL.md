@@ -23,6 +23,7 @@ Run commands with `TOOL="D:\Projects\oblivion-mod-translator\eet_tool.py"`.
 ```powershell
 python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
+- `prepare` automatically reuses `data/tm.sqlite` (if present; or pass `--tm <path>`), skipping `INFO.NAM1` lines with gendered forms. After reviewing a finished mod XML, you can grow it with `python $TOOL tm-import "<mod.xml>"`.
 - If `prepare` reports a truncated/malformed XML, stop and ask the user to re-export from ESP-ESM Translator.
 - Check `work/<ModName>/status_issues.json` (contains ALL `STATUS=80` fuzzy matches plus any broken `STATUS=98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and save reviewed/fixed entries to `work/<ModName>/out/status_fixes.json`. Do NOT auto-promote `STATUS=98` to green (`99`).
 
@@ -34,9 +35,9 @@ python $TOOL build-glossary --work "D:\Projects\oblivion-mod-translator\work\<Mo
 ```
 
 ### Step C — Translate Scripts, Quests (with Plot Summary), Books, and Dialogues
-- For EVERY chunk (`scripts`, `quests`, `books_XX`, `dial_XX`), generate its tiny **per-chunk micro-glossary** first (saves 80-90% glossary tokens!):
+- Generate tiny **per-chunk micro-glossaries** for all non-entity chunks in one call (saves 80-90% glossary tokens!):
 ```powershell
-python $TOOL slice-glossary --work "D:\Projects\oblivion-mod-translator\work\<ModName>" --chunk <chunk_name>
+python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - Translate `quests.txt` -> `out/quests.json` AND write a short `work/<ModName>/PLOT_SUMMARY.md` (~50-80 lines) so dialogue translators have full story context.
 - For large mods (>15k words), translate chunks in parallel using subagents (max 4-6 concurrent to avoid rate limits), giving each worker ONLY:
