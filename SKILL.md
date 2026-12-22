@@ -28,7 +28,7 @@ python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-transl
 - Check `work/<ModName>/status_issues.json` (contains ALL `STATUS=80` fuzzy matches plus any broken `STATUS=98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and save reviewed/fixed entries to `work/<ModName>/out/status_fixes.json`. Do NOT auto-promote `STATUS=98` to green (`99`).
 
 ### Step B — Translate Entities First & Lock Glossary
-- Translate `chunks/ent_*.txt` -> save `{ "<idx>": "<Russian>" }` to `out/ent_*.json`.
+- Translate `chunks/ent_*.txt` -> save `{ "<idx>": "<Russian>" }` to `out/ent_*.json` (batch any `lookup` queries into a single call: `lookup "t1" "t2" ...`).
 - Run:
 ```powershell
 python $TOOL build-glossary --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
