@@ -40,23 +40,21 @@ python $TOOL build-glossary --work "D:\Projects\oblivion-mod-translator\work\<Mo
 python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - Translate `quests.txt` -> `out/quests.json` AND write a short `work/<ModName>/PLOT_SUMMARY.md` (~50-80 lines) so dialogue translators have full story context.
-- For large mods (>15k words), translate chunks in parallel using subagents (max 4-6 concurrent to avoid rate limits), giving each worker ONLY:
+- Translate each chunk directly (`scripts`, `books_*`, `dial_*`) — do NOT spawn subagents unless the user explicitly asks. For each chunk, use ONLY:
   1. `chunks/<name>_glossary.md` (micro-glossary, NOT the full glossary!)
   2. `PLOT_SUMMARY.md` (for dialogues)
-  3. `chunks/<name>.txt` (or `.json` for books; if a book has `1c_ref`, also pass `chunks/<name>_1c_refs.json` so the worker reuses the 1C translation and only adapts tags/edits)
-  4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`). Keep workers lean: **1 read -> 1 JSON write -> 1 check** (no per-paragraph edit/check loops).
+  3. `chunks/<name>.txt` (or `.json` for books; if a book has `1c_ref`, also read `chunks/<name>_1c_refs.json` and reuse the 1C translation, adapting only tags/edits)
+  4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`). Keep each chunk lean: **1 read -> 1 JSON write -> 1 check** (no per-paragraph edit/check loops).
 
 ### Step D — Audit & Write Final XML
 ```powershell
-python $TOOL audit "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
-- Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines).
-- `apply` backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**) so the user can review lines in ESP-ESM Translator before confirming. It then verifies post-write XML integrity.
+- `apply` runs `audit` automatically, backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**). It then verifies post-write XML integrity.
+- Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines) and re-run `apply`.
 
-## 3. Orchestrator Discipline (save cache read)
-- Do NOT read full chunk files or finished `out/*.json` in the main session; let workers and `audit` handle them.
-- Chain `build-glossary; slice-all` in one command, spawn independent workers in one turn, and run `apply` directly (`apply` already runs `audit` + integrity checks).
+## 3. Session Discipline (save cache read)
+- Chain `build-glossary; slice-all` in one command, do NOT re-read finished `out/*.json` files, and call `apply` directly instead of running a separate `audit` first.
 
 ## 4. Re-indexing 1C BDD (only if BDD XML changes)
 The 1C database is bundled at `D:\Projects\oblivion-mod-translator\data\BDD_Oblivion_Eng-Rus.xml.gz` and auto-indexes into `data\bdd.sqlite` on first run. To use a different BDD XML/GZ:
