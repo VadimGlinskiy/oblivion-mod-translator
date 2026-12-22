@@ -27,7 +27,7 @@
 git clone https://github.com/VadimGlinskiy/oblivion-mod-translator.git D:\Projects\oblivion-mod-translator
 ```
 
-Если нужна база от другой игры (Skyrim, Fallout) или другого издания, пересобери индекс своей:
+Если нужно пересобрать индекс из другого файла базы Oblivion (1C), укажи путь к нему:
 
 ```powershell
 python D:\Projects\oblivion-mod-translator\eet_tool.py index-bdd --bdd "ПУТЬ_К_BDD.xml"
