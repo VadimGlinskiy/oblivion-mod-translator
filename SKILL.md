@@ -44,7 +44,7 @@ python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName
   1. `chunks/<name>_glossary.md` (micro-glossary, NOT the full glossary!)
   2. `PLOT_SUMMARY.md` (for dialogues)
   3. `chunks/<name>.txt` (or `.json` for books)
-  4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`).
+  4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`). Keep workers lean: **1 read -> 1 JSON write -> 1 check** (no per-paragraph edit/check loops).
 
 ### Step D — Audit & Write Final XML
 ```powershell
