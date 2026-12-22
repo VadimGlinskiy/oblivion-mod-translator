@@ -271,10 +271,10 @@ def _load_bdd_dicts(db_path: Path, need=('exact', 'gcn', 'terms')):
 
 
 def _load_bdd_book_refs(db_path: Path):
-    by_edid, by_plain = {}, {}
+    by_edid, by_plain, anchors = {}, {}, []
     _ensure_db(db_path)
     if not db_path.exists():
-        return by_edid, by_plain
+        return by_edid, by_plain, anchors
     conn = sqlite3.connect(str(db_path))
     for ed, orig, trad in conn.execute("SELECT edid, orig, trad FROM bdd WHERE grup='BOOK' AND champ='DESC'"):
         if has_forbidden(trad):
@@ -284,11 +284,14 @@ def _load_bdd_book_refs(db_path: Path):
         plain = norm_text(TAG_PAT.sub(' ', orig)).lower()
         if len(plain) >= 40:
             by_plain.setdefault(plain, (ed, trad))
+        if len(plain) >= 300:
+            mid = len(plain) // 2
+            anchors.append((ed, trad, len(plain), (plain[120:240], plain[mid:mid + 120])))
     conn.close()
-    return by_edid, by_plain
+    return by_edid, by_plain, anchors
 
 
-def _match_bdd_book_ref(edid: str, orig: str, by_edid: dict, by_plain: dict):
+def _match_bdd_book_ref(edid: str, orig: str, by_edid: dict, by_plain: dict, anchors=()):
     plain = norm_text(TAG_PAT.sub(' ', orig)).lower()
     if len(plain) >= 40 and plain in by_plain:
         bed, trad = by_plain[plain]
@@ -301,6 +304,11 @@ def _match_bdd_book_ref(edid: str, orig: str, by_edid: dict, by_plain: dict):
     if len(base) >= 6 and base in by_edid:
         bed, trad = by_edid[base]
         return {'match': 'edid', 'edid': bed, 'ru': trad}
+    if len(plain) >= 300 and anchors:
+        plen = len(plain)
+        for bed, trad, blen, snips in anchors:
+            if 0.5 <= plen / blen <= 2.0 and any(s in plain for s in snips):
+                return {'match': 'partial', 'edid': bed, 'ru': trad}
     return None
 
 
@@ -525,9 +533,9 @@ def cmd_prepare(args):
     # Match unmatched BOOK.DESC against vanilla 1C books (plain text or cloned EDID) as references
     book_refs = {}
     if book_items:
-        b_edid, b_plain = _load_bdd_book_refs(Path(args.db))
+        b_edid, b_plain, b_anchors = _load_bdd_book_refs(Path(args.db))
         for b in book_items:
-            ref = _match_bdd_book_ref(b['edid'], b['orig'], b_edid, b_plain)
+            ref = _match_bdd_book_ref(b['edid'], b['orig'], b_edid, b_plain, b_anchors)
             if ref:
                 b['1c_ref'] = f"{ref['match']}:{ref['edid']}"
                 book_refs[str(b['idx'])] = ref
