@@ -1,6 +1,6 @@
 ---
 name: oblivion-mod-translate
-description: Translate TES IV: Oblivion mod XML files (ESP-ESM Translator) from English to literary 1C-canon Russian using the token-efficient `eet_tool.py` toolkit (SQLite 1C BDD index, compact chunking, per-chunk micro-glossaries, full cp1251/gender/HTML QA audit, byte-preserving XML write). Use whenever the user asks to translate an Oblivion mod `.xml` file.
+description: "Translate TES IV: Oblivion mod XML files (ESP-ESM Translator) from English to literary 1C-canon Russian using the token-efficient `eet_tool.py` toolkit (SQLite 1C BDD index, compact chunking, per-chunk micro-glossaries, full cp1251/gender/HTML QA audit, byte-preserving XML write). Use whenever the user asks to translate an Oblivion mod `.xml` file."
 ---
 
 # Oblivion Mod Translation Workflow (1C Canon + `eet_tool.py`)

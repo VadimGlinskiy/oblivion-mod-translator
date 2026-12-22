@@ -18,6 +18,7 @@ Commands:
 import argparse
 import gzip
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -910,7 +911,7 @@ def run_audit(work_dir: Path):
     for x in vy_err[:10]: print('    VY:', x)
     print(f'  Player-gender suspects: {len(ya_err)} (verify manually!)')
     for x in ya_err[:10]: print('    YA:', x)
-    return esps, merged, (missing, glyph_err, cp_err, space_err, unreviewed_80)
+    return esps, merged, (missing, glyph_err, cp_err, space_err, tag_err, unreviewed_80)
 
 
 def cmd_audit(args):
@@ -920,8 +921,8 @@ def cmd_audit(args):
 def cmd_apply(args):
     work_dir = Path(args.work)
     mod_path = Path(args.mod_xml)
-    esps, merged, (missing, glyph_err, cp_err, space_err, unreviewed_80) = run_audit(work_dir)
-    if (missing or glyph_err or cp_err or space_err or unreviewed_80) and not args.force:
+    esps, merged, (missing, glyph_err, cp_err, space_err, tag_err, unreviewed_80) = run_audit(work_dir)
+    if (missing or glyph_err or cp_err or space_err or tag_err or unreviewed_80) and not args.force:
         sys.exit('ABORTED: Fix audit errors first (or pass --force).')
 
     backup = work_dir / 'orig_backup.xml'
@@ -954,15 +955,21 @@ def cmd_apply(args):
     out_parts.append(raw[last_pos:])
 
     out_bytes = (b'\xef\xbb\xbf' if has_bom else b'') + ''.join(out_parts).encode('utf-8')
-    mod_path.write_bytes(out_bytes)
-
-    # Post-write integrity verification
-    new_esps = ET.parse(mod_path).getroot().findall('ESP')
-    assert len(new_esps) == len(esps)
-    preserved = ['GRUP', 'ID', 'EDID', 'CHAMP', 'ORIGINAL', 'PERSO', 'INDEX', 'IDSTEXTE', 'COMMENTAIRE', 'ICON']
-    for i, (oe, ne) in enumerate(zip(esps, new_esps)):
-        for tag in preserved:
-            assert oe.findtext(tag) == ne.findtext(tag), f'Tag {tag} mutated at {i}!'
+    tmp_path = mod_path.with_suffix(mod_path.suffix + '.tmp')
+    try:
+        tmp_path.write_bytes(out_bytes)
+        # Verify integrity before replacing the target file
+        new_esps = ET.parse(tmp_path).getroot().findall('ESP')
+        assert len(new_esps) == len(esps)
+        preserved = ['GRUP', 'ID', 'EDID', 'CHAMP', 'ORIGINAL', 'PERSO', 'INDEX', 'IDSTEXTE', 'COMMENTAIRE', 'ICON']
+        for i, (oe, ne) in enumerate(zip(esps, new_esps)):
+            for tag in preserved:
+                assert oe.findtext(tag) == ne.findtext(tag), f'Tag {tag} mutated at {i}!'
+        os.replace(tmp_path, mod_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
     print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated} entries -> STATUS={target_status}, BOM={has_bom})')
 
 
