@@ -43,7 +43,7 @@ python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName
 - For large mods (>15k words), translate chunks in parallel using subagents (max 4-6 concurrent to avoid rate limits), giving each worker ONLY:
   1. `chunks/<name>_glossary.md` (micro-glossary, NOT the full glossary!)
   2. `PLOT_SUMMARY.md` (for dialogues)
-  3. `chunks/<name>.txt` (or `.json` for books)
+  3. `chunks/<name>.txt` (or `.json` for books; if a book has `1c_ref`, also pass `chunks/<name>_1c_refs.json` so the worker reuses the 1C translation and only adapts tags/edits)
   4. Strict rules from Section 1; output JSON `{ "<idx>": "<Russian>" }` to `out/<name>.json` (for dialogues, translate ONLY non-`[CTX]` lines matching `chunks/<name>.keys.json`). Keep workers lean: **1 read -> 1 JSON write -> 1 check** (no per-paragraph edit/check loops).
 
 ### Step D — Audit & Write Final XML

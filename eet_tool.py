@@ -270,6 +270,40 @@ def _load_bdd_dicts(db_path: Path, need=('exact', 'gcn', 'terms')):
     return result
 
 
+def _load_bdd_book_refs(db_path: Path):
+    by_edid, by_plain = {}, {}
+    _ensure_db(db_path)
+    if not db_path.exists():
+        return by_edid, by_plain
+    conn = sqlite3.connect(str(db_path))
+    for ed, orig, trad in conn.execute("SELECT edid, orig, trad FROM bdd WHERE grup='BOOK' AND champ='DESC'"):
+        if has_forbidden(trad):
+            continue
+        if ed:
+            by_edid.setdefault(ed.lower(), (ed, trad))
+        plain = norm_text(TAG_PAT.sub(' ', orig)).lower()
+        if len(plain) >= 40:
+            by_plain.setdefault(plain, (ed, trad))
+    conn.close()
+    return by_edid, by_plain
+
+
+def _match_bdd_book_ref(edid: str, orig: str, by_edid: dict, by_plain: dict):
+    plain = norm_text(TAG_PAT.sub(' ', orig)).lower()
+    if len(plain) >= 40 and plain in by_plain:
+        bed, trad = by_plain[plain]
+        return {'match': 'text', 'edid': bed, 'ru': trad}
+    el = (edid or '').lower()
+    if el in by_edid:
+        bed, trad = by_edid[el]
+        return {'match': 'edid', 'edid': bed, 'ru': trad}
+    base = re.sub(r'\d+$', '', el)
+    if len(base) >= 6 and base in by_edid:
+        bed, trad = by_edid[base]
+        return {'match': 'edid', 'edid': bed, 'ru': trad}
+    return None
+
+
 def cmd_prepare(args):
     mod_path = Path(args.mod_xml)
     work_dir = Path(args.work)
@@ -488,6 +522,16 @@ def cmd_prepare(args):
         (chunks_dir / 'quests.meta.json').write_text(json.dumps(qcnam_items, ensure_ascii=False, indent=2), encoding='utf-8')
         manifest['chunks']['quests'] = {'type': 'quest', 'count': len(qcnam_items), 'words': sum(len(x['orig'].split()) for x in qcnam_items)}
 
+    # Match unmatched BOOK.DESC against vanilla 1C books (plain text or cloned EDID) as references
+    book_refs = {}
+    if book_items:
+        b_edid, b_plain = _load_bdd_book_refs(Path(args.db))
+        for b in book_items:
+            ref = _match_bdd_book_ref(b['edid'], b['orig'], b_edid, b_plain)
+            if ref:
+                b['1c_ref'] = f"{ref['match']}:{ref['edid']}"
+                book_refs[str(b['idx'])] = ref
+
     # Pack books into chunks of ~chunk_words
     b_batches, cur_b, cur_w = [], [], 0
     for b in book_items:
@@ -499,6 +543,9 @@ def cmd_prepare(args):
     for bi, (bw, batch) in enumerate(b_batches, 1):
         name = f'books_{bi:02d}'
         (chunks_dir / f'{name}.json').write_text(json.dumps(batch, ensure_ascii=False, indent=2), encoding='utf-8')
+        refs_in_batch = {str(b['idx']): book_refs[str(b['idx'])] for b in batch if str(b['idx']) in book_refs}
+        if refs_in_batch:
+            (chunks_dir / f'{name}_1c_refs.json').write_text(json.dumps(refs_in_batch, ensure_ascii=False, indent=2), encoding='utf-8')
         manifest['chunks'][name] = {'type': 'book', 'count': len(batch), 'words': bw}
 
     # Pack dialogues into ultra-compact text chunks of ~chunk_words
@@ -536,6 +583,8 @@ def cmd_prepare(args):
     print(f"  Total ESP: {len(esps)} | Auto-1C: {len(bdd_auto)} | Auto-TM: {len(tm_auto)} | Deduped: {len(dups_map)} | Status80/98 issues: {len(status_issues)}")
     if tm_skipped:
         print(f"  TM skipped for INFO.NAM1 (unsafe gender/context): {tm_skipped}")
+    if book_refs:
+        print(f"  Vanilla 1C book refs (see chunks/books_*_1c_refs.json): {len(book_refs)}")
     for k, v in manifest['chunks'].items():
         print(f"  chunk {k:12}: {v['count']:4} entries ({v['words']:,} words)")
 
