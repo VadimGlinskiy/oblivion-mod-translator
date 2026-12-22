@@ -321,8 +321,13 @@ def cmd_prepare(args):
     chunks_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Backup original
+    # Backup original (guard against reusing --work for a different mod XML)
     backup = work_dir / 'orig_backup.xml'
+    manifest_path = work_dir / 'manifest.json'
+    if backup.exists() and manifest_path.exists():
+        prev_mod = json.loads(manifest_path.read_text(encoding='utf-8')).get('mod_xml')
+        if prev_mod and Path(prev_mod).resolve() != mod_path.resolve():
+            sys.exit(f'ABORTED: {work_dir} was prepared for {prev_mod}, not {mod_path}. Use a separate --work dir.')
     if not backup.exists():
         shutil.copy2(mod_path, backup)
 
@@ -921,6 +926,11 @@ def cmd_audit(args):
 def cmd_apply(args):
     work_dir = Path(args.work)
     mod_path = Path(args.mod_xml)
+    manifest_path = work_dir / 'manifest.json'
+    if manifest_path.exists():
+        expected_mod = json.loads(manifest_path.read_text(encoding='utf-8')).get('mod_xml')
+        if expected_mod and Path(expected_mod).resolve() != mod_path.resolve() and not args.force:
+            sys.exit(f'ABORTED: {work_dir} was prepared for {expected_mod}, not {mod_path} (pass --force to override).')
     esps, merged, (missing, glyph_err, cp_err, space_err, tag_err, unreviewed_80) = run_audit(work_dir)
     if (missing or glyph_err or cp_err or space_err or tag_err or unreviewed_80) and not args.force:
         sys.exit('ABORTED: Fix audit errors first (or pass --force).')
