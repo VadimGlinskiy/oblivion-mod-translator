@@ -660,43 +660,72 @@ def _expected_keys(work_dir: Path, chunk_name: str):
     return None
 
 
-def cmd_ingest(args):
-    work_dir = Path(args.work)
-    src = Path(getattr(args, 'inp'))
+def _ingest_one(work_dir: Path, chunk: str, src: Path, dst=None) -> dict:
+    src = Path(src)
     if not src.exists():
-        sys.exit(f'Input not found: {src}')
+        raise FileNotFoundError(src)
     text = src.read_text(encoding='utf-8')
     anchor = re.compile(r'^\s*\[(\d+)\]\s?(.*)$')
-    out, order, cur = {}, [], None
+    out, cur, dup = {}, None, 0
     for line in text.splitlines():
         m = anchor.match(line)
         if m:
             cur = m.group(1)
             if cur in out:
-                print(f'WARN: duplicate [{cur}], keeping the last entry')
-            else:
-                order.append(cur)
+                dup += 1
             out[cur] = m.group(2)
         elif cur is not None:
             out[cur] += '\n' + line
-
     if not out:
-        sys.exit('No [idx] entries parsed from the input.')
+        return {'chunk': chunk, 'error': 'empty', 'parsed': 0, 'missing': [], 'extra': [], 'duplicates': 0, 'dst': None}
 
-    expected = _expected_keys(work_dir, args.chunk)
+    expected = _expected_keys(work_dir, chunk)
+    missing, extra = [], []
     if expected is not None:
         missing = sorted(expected - set(out), key=lambda x: int(x) if x.isdigit() else x)
         extra = sorted(set(out) - expected, key=lambda x: int(x) if x.isdigit() else x)
-        print(f'Keys: {len(out)} parsed | missing {len(missing)} | extra {len(extra)}')
-        if missing:
-            print('  MISSING:', ', '.join(missing[:15]) + (' ...' if len(missing) > 15 else ''))
-        if extra:
-            print('  EXTRA  :', ', '.join(extra[:15]) + (' ...' if len(extra) > 15 else ''))
 
-    dst = Path(args.out) if args.out else work_dir / 'out' / f'{args.chunk}.json'
+    dst = Path(dst) if dst else work_dir / 'out' / f'{chunk}.json'
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(f'Ingested {len(out)} entries -> {dst}')
+    return {'chunk': chunk, 'error': None, 'parsed': len(out), 'missing': missing,
+            'extra': extra, 'duplicates': dup, 'dst': dst}
+
+
+def cmd_ingest(args):
+    res = _ingest_one(Path(args.work), args.chunk, Path(getattr(args, 'inp')), args.out)
+    if res['error']:
+        sys.exit('No [idx] entries parsed from the input.')
+    if res['duplicates']:
+        print(f"WARN: {res['duplicates']} duplicate [idx], keeping the last entry")
+    expected = _expected_keys(Path(args.work), args.chunk)
+    if expected is not None:
+        print(f"Keys: {res['parsed']} parsed | missing {len(res['missing'])} | extra {len(res['extra'])}")
+        if res['missing']:
+            print('  MISSING:', ', '.join(res['missing'][:15]) + (' ...' if len(res['missing']) > 15 else ''))
+        if res['extra']:
+            print('  EXTRA  :', ', '.join(res['extra'][:15]) + (' ...' if len(res['extra']) > 15 else ''))
+    print(f"Ingested {res['parsed']} entries -> {res['dst']}")
+
+
+def cmd_ingest_all(args):
+    work_dir = Path(args.work)
+    in_dir = Path(args.in_dir)
+    files = sorted(in_dir.glob('*.txt'))
+    if not files:
+        sys.exit(f'No *.txt answer files in {in_dir}')
+    total = 0
+    for p in files:
+        res = _ingest_one(work_dir, p.stem, p)
+        if res['error']:
+            print(f"{p.stem:12} ERROR: no [idx] entries")
+            continue
+        total += res['parsed']
+        flag = ''
+        if res['missing'] or res['extra']:
+            flag = f" (missing {len(res['missing'])}, extra {len(res['extra'])})"
+        print(f"{p.stem:12} {res['parsed']:4} entries{flag}")
+    print(f'ingest-all: {len(files)} files, {total} entries')
 
 
 # ============================================================================
@@ -789,8 +818,7 @@ def _fix_text(s: str):
     return ''.join(parts), stats
 
 
-def cmd_fix(args):
-    work_dir = Path(args.work)
+def _fix_all(work_dir: Path, dry_run: bool):
     out_dir = work_dir / 'out'
     total_stats = Counter()
     files = entries = 0
@@ -808,11 +836,19 @@ def cmd_fix(args):
         if changed:
             files += 1
             entries += changed
-            if not args.dry_run:
+            if not dry_run:
                 p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    prefix = 'DRY-RUN ' if args.dry_run else ''
-    detail = ', '.join(f'{k}={v}' for k, v in sorted(total_stats.items())) or 'nothing to fix'
-    print(f'{prefix}fix: {files} files, {entries} entries | {detail}')
+    return files, entries, total_stats
+
+
+def _fix_line(files, entries, stats, prefix=''):
+    detail = ', '.join(f'{k}={v}' for k, v in sorted(stats.items())) or 'nothing to fix'
+    return f'{prefix}fix: {files} files, {entries} entries | {detail}'
+
+
+def cmd_fix(args):
+    files, entries, stats = _fix_all(Path(args.work), args.dry_run)
+    print(_fix_line(files, entries, stats, 'DRY-RUN ' if args.dry_run else ''))
 
 
 # ============================================================================
@@ -1070,6 +1106,9 @@ def cmd_audit(args):
 def cmd_apply(args):
     work_dir = Path(args.work)
     mod_path = Path(args.mod_xml)
+    if getattr(args, 'fix', False):
+        files, entries, stats = _fix_all(work_dir, False)
+        print(_fix_line(files, entries, stats))
     esps, merged, (missing, glyph_err, cp_err, space_err, unreviewed_80) = run_audit(work_dir)
     if (missing or glyph_err or cp_err or space_err or unreviewed_80) and not args.force:
         sys.exit('ABORTED: Fix audit errors first (or pass --force).')
@@ -1153,6 +1192,10 @@ def main():
     p5c.add_argument('--in', dest='inp', required=True)
     p5c.add_argument('--out')
 
+    p5d = sub.add_parser('ingest-all')
+    p5d.add_argument('--work', required=True)
+    p5d.add_argument('--in-dir', required=True)
+
     p8 = sub.add_parser('tm-import')
     p8.add_argument('mod_xml')
     p8.add_argument('--db', default=str(REPO_DIR / 'data' / 'tm.sqlite'))
@@ -1171,6 +1214,7 @@ def main():
     p7.add_argument('--work', required=True)
     p7.add_argument('--status', type=int, default=50, help='EET4 STATUS for translated lines (default 50 = under review, NOT 99 validated/green)')
     p7.add_argument('--force', action='store_true')
+    p7.add_argument('--fix', action='store_true', help='run the deterministic fix pass before auditing')
 
     args = p.parse_args()
     {
@@ -1181,6 +1225,7 @@ def main():
         'slice-glossary': cmd_slice_glossary,
         'slice-all': cmd_slice_all,
         'ingest': cmd_ingest,
+        'ingest-all': cmd_ingest_all,
         'tm-import': cmd_tm_import,
         'fix': cmd_fix,
         'audit': cmd_audit,

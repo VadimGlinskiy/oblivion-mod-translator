@@ -308,5 +308,36 @@ class EetToolTests(unittest.TestCase):
         self.assertIn('Long INFO lines WARN: 1', out)
 
 
+    def test_ingest_all(self):
+        work = self.root / 'work'
+        (work / 'chunks').mkdir(parents=True)
+        (work / 'chunks' / 'dial_01.keys.json').write_text(json.dumps([1, 2]), encoding='utf-8')
+        (work / 'chunks' / 'dial_02.keys.json').write_text(json.dumps([3]), encoding='utf-8')
+        ans = self.root / 'answers'
+        ans.mkdir()
+        (ans / 'dial_01.txt').write_text('[1] Один\n[2] Два\n', encoding='utf-8')
+        (ans / 'dial_02.txt').write_text('[3] Три\n', encoding='utf-8')
+        out = run_silent(eet_tool.cmd_ingest_all, Namespace(work=str(work), in_dir=str(ans)))
+        self.assertEqual(json.loads((work / 'out' / 'dial_01.json').read_text(encoding='utf-8'))['2'], 'Два')
+        self.assertEqual(json.loads((work / 'out' / 'dial_02.json').read_text(encoding='utf-8'))['3'], 'Три')
+        self.assertIn('ingest-all: 2 files, 3 entries', out)
+
+    def test_apply_fix_flag(self):
+        mod = self.root / 'mod.xml'
+        work = self.root / 'work'
+        write_mod(mod, [esp('INFO', 'InfoOne', 'NAM1', 'Hello there.')])
+        run_silent(eet_tool.cmd_prepare, Namespace(
+            mod_xml=str(mod), work=str(work), db=str(self.root / 'missing.sqlite'), chunk_words=4200))
+        (work / 'out' / 'manual.json').write_text(json.dumps({'0': 'Привет !'}, ensure_ascii=False), encoding='utf-8')
+        with self.assertRaises(SystemExit):
+            run_silent(eet_tool.cmd_apply, Namespace(
+                mod_xml=str(mod), work=str(work), status=50, force=False, fix=False))
+        run_silent(eet_tool.cmd_apply, Namespace(
+            mod_xml=str(mod), work=str(work), status=50, force=False, fix=True))
+        esps = ET.fromstring(mod.read_bytes().decode('utf-8-sig')).findall('ESP')
+        self.assertEqual(esps[0].findtext('TRADUIT'), 'Привет!')
+        self.assertEqual(esps[0].findtext('STATUS'), '50')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -41,23 +41,24 @@ python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName
 ```
 - Translate `scripts.txt`, `quests.txt`, `books_XX.json` and `dial_XX.txt`.
 - `dial_*.txt` is compact: `## QUEST:` appears once, FormIDs/`(mod)` suffixes are stripped, metadata is `Name | F | Race | Anger`, multi-speaker lines are `MULTI (N NPC)`, and `SCTX:` is kept only when it carries real logic. Speaker identity is bound by `[idx]` to `orig_backup.xml`.
-- Preferred output format: write a plain text file `[idx] Translation` (continuation lines without `[idx]` belong to the previous entry) and ingest it:
+- Preferred output: write `out/<chunk>.json` directly (no extra tool call).
+- If the answer is plain text (`[idx] Translation`; continuation lines without `[idx]` belong to the previous entry), ingest one file:
 ```powershell
 python $TOOL ingest --work "<work>" --chunk dial_01 --in "answer_01.txt"
 ```
-  Direct `out/<chunk>.json` writing also works.
+  or a whole answers folder in one call:
+```powershell
+python $TOOL ingest-all --work "<work>" --in-dir "answers"
+```
 - For a large mod (>15k words), translate chunks in parallel using subagents (max 4-6 concurrent), giving each worker ONLY its chunk, its micro-glossary, the PLOT_SUMMARY and these rules.
 - Write `work/<ModName>/PLOT_SUMMARY.md` (~50-80 lines) from the quest chunk so dialogue translators have full story context.
-- Run the mechanical cleanup before auditing:
-```powershell
-python $TOOL fix --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
-```
 
 ### Step D — Audit & Write Final XML
 ```powershell
 python $TOOL audit "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
-python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>" --fix
 ```
+- `apply --fix` runs the deterministic cleanup, the audit and the byte-preserving write in one call. `fix` can also be run separately.
 - Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines).
 - Review the WARN blocks: glossary drift, book/quest title mismatches, long INFO lines, and player-gender suspects. WARNs do not block `apply`, but each one must be judged.
 - `apply` backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**) so the user can review lines in ESP-ESM Translator before confirming. It then verifies post-write XML integrity.

@@ -52,6 +52,8 @@ python eet_tool.py slice-all --work "work\MyMod"
 
 # 4. (По желанию) импортировать ответ в формате [123] текст
 python eet_tool.py ingest --work "work\MyMod" --chunk dial_01 --in "answer_01.txt"
+# или сразу всю папку ответов
+python eet_tool.py ingest-all --work "work\MyMod" --in-dir "answers"
 
 # 5. Автоисправление ё, кавычек, тире, многоточий и пробелов перед знаками
 python eet_tool.py fix --work "work\MyMod"
@@ -59,8 +61,8 @@ python eet_tool.py fix --work "work\MyMod"
 # 6. Аудит (служебные топики без текста можно добавить в work\MyMod\dial_allow.json)
 python eet_tool.py audit "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 
-# 7. Запись перевода обратно в XML (STATUS=50 по умолчанию)
-python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
+# 7. Финальная запись: fix + audit + apply одним вызовом (STATUS=50 по умолчанию)
+python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --fix
 ```
 
 Дополнительные команды:
