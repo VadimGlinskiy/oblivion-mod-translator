@@ -76,6 +76,9 @@ python eet_tool.py slice-glossary --work "work\MyMod" --chunk dial_01
 # Пополнить общую память переводов из готового мода (prepare подхватит ее сам)
 python eet_tool.py tm-import "D:\Projects\ESP\FinishedMod.xml"
 
+# Выгрузить из старого перевода только диалоги с "вы" (или "ты") в chunks\pronouns.txt для точечной правки
+python eet_tool.py extract-pronouns --work "work\MyMod" --mode vy
+
 # Проверить перевод (пропуски, cp1251, символы 1С, теги, STATUS=80, вы/род ГГ)
 python eet_tool.py audit "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 
