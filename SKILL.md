@@ -17,7 +17,11 @@ Use `$REPO\eet_tool.py` (run via `code-slicer` `run_sandbox` or shell) for ALL m
 5. **Literary Quality:** Natural Russian matching each NPC's race, role, personality, and `EmotionType`. Translate poems/ballads in meter and rhyme; localize wordplay/puzzles; preserve all book HTML tags (`<br>`, `<font>`, `<DIV>`, `<IMG>`) 1-to-1 and format specifiers (`%s`, `%d`).
 
 ## 2. Standard Pipeline
-Set `$REPO` to the folder containing `eet_tool.py` (next to this `SKILL.md` if cloned into the skills dir, otherwise `D:\Projects\oblivion-mod-translator`), and `$TOOL = "$REPO\eet_tool.py"`.
+```powershell
+# Use the folder next to this SKILL.md if cloned into the skills dir, otherwise your clone path:
+$REPO = "D:\Projects\oblivion-mod-translator"
+$TOOL = "$REPO\eet_tool.py"
+```
 
 ### Step A — Prepare & Validate
 ```powershell
