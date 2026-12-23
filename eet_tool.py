@@ -917,7 +917,8 @@ def run_audit(work_dir: Path):
         if g != 'BOOK' and (' !' in t or ' ?' in t):
             space_err.append((i, g, c, t[:80]))
         if g == 'BOOK' and c == 'DESC' and i in merged:
-            if TAG_PAT.findall(o) != TAG_PAT.findall(t):
+            _nq = str.maketrans('“”‘’', '""\'\'')
+            if [x.translate(_nq) for x in TAG_PAT.findall(o)] != [x.translate(_nq) for x in TAG_PAT.findall(t)]:
                 tag_err.append((i, ed, len(TAG_PAT.findall(o)), len(TAG_PAT.findall(t))))
         if i in merged and g in ('DIAL', 'INFO') and vy_pat.search(t):
             vy_err.append((i, g, t[:100]))
