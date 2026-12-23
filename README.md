@@ -132,7 +132,7 @@ python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 - [TES III: Morrowind](https://github.com/VadimGlinskiy/morrowind-mod-translator)
 - **TES IV: Oblivion** (этот репозиторий)
 - [TES V: Skyrim](https://github.com/VadimGlinskiy/skyrim-mod-translator)
-- [Fallout 3](https://github.com/VadimGlinskiy/follaut3-mod-translator)
+- [Fallout 3](https://github.com/VadimGlinskiy/fallout3-mod-translator)
 - [Fallout: New Vegas](https://github.com/VadimGlinskiy/vegas-mod-translator)
 - [Fallout 4](https://github.com/VadimGlinskiy/fallout4-mod-translator)
 
