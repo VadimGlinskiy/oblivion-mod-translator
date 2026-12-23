@@ -47,7 +47,7 @@ INTERNAL_EMPTY_DIALS = {
     'ChorrolNQDQuestionResponses', 'ChorrolNQDResponses',
 }
 TAG_PAT = re.compile(r'<[^>]+>')
-_DROPCAP_IMG_PAT = re.compile(r'<IMG\s+src="Book/fancy_font/[^"]+"[^>]*>([А-Я])', re.I)
+_DROPCAP_IMG_PAT = re.compile(r'(?i:<IMG\s+src="Book/fancy_font/[^"]+"[^>]*>)([А-Я])')
 _ANY_DROPCAP_PAT = re.compile(r'<IMG\s+src="Book(?:_rus)?/fancy_font/[^"]+"[^>]*>', re.I)
 _RUS_DROPCAPS = {
     'А': ('r_01.dds', 75, 64), 'Б': ('r_02.dds', 65, 64), 'В': ('r_03.dds', 66, 64),
