@@ -121,6 +121,15 @@ python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 - В диалогах к игроку на «ты» («вы» только если людей несколько).
 - Про игрока не пишем в мужском или женском роде — держим нейтрально.
 
+## Другие игры
+
+- [TES III: Morrowind](https://github.com/VadimGlinskiy/morrowind-mod-translator)
+- **TES IV: Oblivion** (этот репозиторий)
+- [TES V: Skyrim](https://github.com/VadimGlinskiy/skyrim-mod-translator)
+- [Fallout 3](https://github.com/VadimGlinskiy/follaut3-mod-translator)
+- [Fallout: New Vegas](https://github.com/VadimGlinskiy/vegas-mod-translator)
+- [Fallout 4](https://github.com/VadimGlinskiy/fallout4-mod-translator)
+
 ## Лицензия
 
 [Apache 2.0](LICENSE)
