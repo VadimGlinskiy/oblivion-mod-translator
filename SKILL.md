@@ -5,10 +5,10 @@ description: "Translate TES IV: Oblivion mod XML files (ESP-ESM Translator) from
 
 # Oblivion Mod Translation Workflow (1C Canon + `eet_tool.py`)
 
-Use `D:\Projects\oblivion-mod-translator\eet_tool.py` (run via `code-slicer` `run_sandbox` or shell) for ALL mechanical steps: XML validation, 1C BDD matching, deduplication, compact chunking, per-chunk micro-glossary slicing, QA auditing, and byte-preserving XML writing. Spend LLM tokens ONLY on literary translation.
+Use `$REPO\eet_tool.py` (run via `code-slicer` `run_sandbox` or shell) for ALL mechanical steps: XML validation, 1C BDD matching, deduplication, compact chunking, per-chunk micro-glossary slicing, QA auditing, and byte-preserving XML writing. Spend LLM tokens ONLY on literary translation.
 
 ## 1. Non-Negotiable Style & Technical Rules (1C Oblivion)
-1. **1C Lore Canon:** Always verify vanilla names, locations, factions, ranks, spells, books, and items against `D:\Projects\oblivion-mod-translator\data\bdd.sqlite` via `eet_tool.py lookup <term>` (e.g., *Защитник Сиродила*, *Университет волшебства*, *Земное кольцо*, *Наручи Кванг Ляо*, *компания "Черный лес"*, *дэйдра/дэйдрический*, *айлейдский*).
+1. **1C Lore Canon:** Always verify vanilla names, locations, factions, ranks, spells, books, and items against `$REPO\data\bdd.sqlite` via `eet_tool.py lookup <term>` (e.g., *Защитник Сиродила*, *Университет волшебства*, *Земное кольцо*, *Наручи Кванг Ляо*, *компания "Черный лес"*, *дэйдра/дэйдрический*, *айлейдский*).
 2. **1C Font Glyph Safety (`cp1251`):**
    - **FORBIDDEN:** `ё`, `Ё`, `«`, `»`, `—`, `–`, `…`, curly quotes `“”‘’`.
    - **ALLOWED ONLY:** `е`, `Е`, `"`, `-` (` - ` for dash), `...`. Zero spaces before `!` or `?`.
@@ -17,11 +17,11 @@ Use `D:\Projects\oblivion-mod-translator\eet_tool.py` (run via `code-slicer` `ru
 5. **Literary Quality:** Natural Russian matching each NPC's race, role, personality, and `EmotionType`. Translate poems/ballads in meter and rhyme; localize wordplay/puzzles; preserve all book HTML tags (`<br>`, `<font>`, `<DIV>`, `<IMG>`) 1-to-1 and format specifiers (`%s`, `%d`).
 
 ## 2. Standard Pipeline
-Run commands with `TOOL="D:\Projects\oblivion-mod-translator\eet_tool.py"`.
+Set `$REPO` to the folder containing `eet_tool.py` (next to this `SKILL.md` if cloned into the skills dir, otherwise `D:\Projects\oblivion-mod-translator`), and `$TOOL = "$REPO\eet_tool.py"`.
 
 ### Step A — Prepare & Validate
 ```powershell
-python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+python $TOOL prepare "<path_to_mod.xml>" --work "$REPO\work\<ModName>"
 ```
 - `prepare` automatically reuses `data/tm.sqlite` (if present; or pass `--tm <path>`), skipping `INFO.NAM1` lines with gendered forms. After reviewing a finished mod XML, you can grow it with `python $TOOL tm-import "<mod.xml>"`.
 - If `prepare` reports a truncated/malformed XML, stop and ask the user to re-export from ESP-ESM Translator.
@@ -32,13 +32,13 @@ python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-transl
 - Translate `chunks/ent_*.txt` -> save `{ "<idx>": "<Russian>" }` to `out/ent_*.json` (batch any `lookup` queries into a single call: `lookup "t1" "t2" ...`).
 - Run:
 ```powershell
-python $TOOL build-glossary --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+python $TOOL build-glossary --work "$REPO\work\<ModName>"
 ```
 
 ### Step C — Translate Scripts, Quests (with Plot Summary), Books, and Dialogues
 - Generate tiny **per-chunk micro-glossaries** for all non-entity chunks in one call (saves 80-90% glossary tokens!):
 ```powershell
-python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+python $TOOL slice-all --work "$REPO\work\<ModName>"
 ```
 - Translate `quests.txt` -> `out/quests.json` AND write a short `work/<ModName>/PLOT_SUMMARY.md` (~50-80 lines) so dialogue translators have full story context.
 - Small/medium mods (`<= ~1,000` entries): translate each chunk directly in one session (`scripts`, `books_*`, `dial_*`). Large mods (`> ~1,000` entries): translate chunks in isolated contexts/subagents (verify `out/<chunk>.json` exists on disk after each!) so context never balloons `Cache read`. For each chunk, use ONLY:
@@ -49,7 +49,7 @@ python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName
 
 ### Step D — Audit & Write Final XML
 ```powershell
-python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
+python $TOOL apply "<path_to_mod.xml>" --work "$REPO\work\<ModName>"
 ```
 - `apply` runs `audit` automatically, backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**). It then verifies post-write XML integrity.
 - Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines) and re-run `apply`. Do NOT spawn separate fix-workers for heuristic `vy`/`gender` warnings — spot-fix only real issues in one pass.
@@ -58,7 +58,7 @@ python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translat
 - Chain `build-glossary; slice-all` in one command, do NOT re-read finished `out/*.json` files, and call `apply` directly instead of running a separate `audit` first.
 
 ## 4. Re-indexing 1C BDD (only if BDD XML changes)
-The 1C database is bundled at `D:\Projects\oblivion-mod-translator\data\BDD_Oblivion_Eng-Rus.xml.gz` and auto-indexes into `data\bdd.sqlite` on first run. To use a different BDD XML/GZ:
+The 1C database is bundled at `$REPO\data\BDD_Oblivion_Eng-Rus.xml.gz` and auto-indexes into `data\bdd.sqlite` on first run. To use a different BDD XML/GZ:
 ```powershell
 python $TOOL index-bdd --bdd "<path_to_BDD.xml_or_xml.gz>"
 ```
