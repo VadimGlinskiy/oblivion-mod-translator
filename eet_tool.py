@@ -47,6 +47,30 @@ INTERNAL_EMPTY_DIALS = {
     'ChorrolNQDQuestionResponses', 'ChorrolNQDResponses',
 }
 TAG_PAT = re.compile(r'<[^>]+>')
+_DROPCAP_IMG_PAT = re.compile(r'<IMG\s+src="Book/fancy_font/[^"]+"[^>]*>([А-Я])', re.I)
+_ANY_DROPCAP_PAT = re.compile(r'<IMG\s+src="Book(?:_rus)?/fancy_font/[^"]+"[^>]*>', re.I)
+_RUS_DROPCAPS = {
+    'А': ('r_01.dds', 75, 64), 'Б': ('r_02.dds', 65, 64), 'В': ('r_03.dds', 66, 64),
+    'Г': ('r_04.dds', 66, 64), 'Д': ('r_05.dds', 84, 64), 'Е': ('r_06.dds', 84, 64),
+    'З': ('r_08.dds', 61, 64), 'И': ('r_09.dds', 68, 64), 'К': ('r_10.dds', 66, 64),
+    'Л': ('r_11.dds', 68, 64), 'М': ('r_12.dds', 71, 64), 'Н': ('r_13.dds', 68, 64),
+    'О': ('r_14.dds', 72, 64), 'П': ('r_15.dds', 67, 64), 'Р': ('r_16.dds', 65, 64),
+    'С': ('r_17.dds', 65, 64), 'Т': ('r_18.dds', 58, 64), 'У': ('r_19.dds', 62, 64),
+    'Х': ('r_21.dds', 65, 64), 'Ц': ('r_22.dds', 76, 64), 'Ч': ('r_23.dds', 69, 64),
+    'Ш': ('r_24.dds', 75, 64), 'Э': ('r_26.dds', 84, 64), 'Я': ('r_28.dds', 79, 64),
+}
+
+
+def _localize_book_dropcaps(text: str) -> str:
+    """Replace English fancy_font dropcap + uppercase Russian letter with 1C Book_rus dropcap."""
+    def _sub(m):
+        ch = m.group(1)
+        info = _RUS_DROPCAPS.get(ch)
+        if info:
+            fn, w, h = info
+            return f'<IMG src="Book_rus/fancy_font/{fn}" width={w} height={h}>'
+        return ch
+    return _DROPCAP_IMG_PAT.sub(_sub, text)
 
 
 def norm_text(s: str) -> str:
@@ -918,7 +942,8 @@ def run_audit(work_dir: Path):
             space_err.append((i, g, c, t[:80]))
         if g == 'BOOK' and c == 'DESC' and i in merged:
             _nq = str.maketrans('“”‘’', '""\'\'')
-            if [x.translate(_nq) for x in TAG_PAT.findall(o)] != [x.translate(_nq) for x in TAG_PAT.findall(t)]:
+            _nt = lambda x: '<DROPCAP>' if _ANY_DROPCAP_PAT.fullmatch(x) else x.translate(_nq)
+            if [_nt(x) for x in TAG_PAT.findall(o)] != [_nt(x) for x in TAG_PAT.findall(t)]:
                 tag_err.append((i, ed, len(TAG_PAT.findall(o)), len(TAG_PAT.findall(t))))
         if i in merged and g in ('DIAL', 'INFO') and vy_pat.search(t):
             vy_err.append((i, g, t[:100]))
@@ -1007,7 +1032,10 @@ def cmd_apply(args):
         out_parts.append(raw[last_pos:m.start()])
         block = m.group(0)
         if idx in merged:
-            txt = merged[idx].replace('\r\n', '\n').replace('\n', '\r\n')
+            txt = merged[idx]
+            if esps[idx].findtext('GRUP') == 'BOOK' and esps[idx].findtext('CHAMP') == 'DESC':
+                txt = _localize_book_dropcaps(txt)
+            txt = txt.replace('\r\n', '\n').replace('\n', '\r\n')
             esc = escape(txt)
             nb, nt = trad_pat.subn(lambda _: f'<TRADUIT>{esc}</TRADUIT>', block, count=1)
             assert nt == 1
