@@ -25,6 +25,7 @@ python $TOOL prepare "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-transl
 ```
 - `prepare` automatically reuses `data/tm.sqlite` (if present; or pass `--tm <path>`), skipping `INFO.NAM1` lines with gendered forms. After reviewing a finished mod XML, you can grow it with `python $TOOL tm-import "<mod.xml>"`.
 - If `prepare` reports a truncated/malformed XML, stop and ask the user to re-export from ESP-ESM Translator.
+- **Resuming:** progress persists in `work/<ModName>/out/*.json`. If `prepare` marks chunks `[DONE]`, skip them and translate only `[TODO]` chunks (reuse existing `glossary.json` / `*_glossary.md` once all `ent_*` are `[DONE]`).
 - Check `work/<ModName>/status_issues.json` (contains ALL `STATUS=80` fuzzy matches plus any broken `STATUS=98/99` lines like French ` !`/` ?`, empty `TRADUIT`, `BegrьЯung`) and save reviewed/fixed entries to `work/<ModName>/out/status_fixes.json`. Do NOT auto-promote `STATUS=98` to green (`99`).
 
 ### Step B — Translate Entities First & Lock Glossary
