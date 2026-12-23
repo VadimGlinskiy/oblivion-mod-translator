@@ -51,7 +51,7 @@ python $TOOL slice-all --work "D:\Projects\oblivion-mod-translator\work\<ModName
 python $TOOL apply "<path_to_mod.xml>" --work "D:\Projects\oblivion-mod-translator\work\<ModName>"
 ```
 - `apply` runs `audit` automatically, backs up the original, writes translations byte-preservingly (keeping BOM, CRLF, untouched tags), and sets `<STATUS>50</STATUS>` (**under review / «На проверке» — NEVER green `<STATUS>99</STATUS>`!**). It then verifies post-write XML integrity.
-- Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines) and re-run `apply`.
+- Fix every real issue reported by `audit` (0 missing, 0 forbidden glyphs, 0 `cp1251` errors, 0 space-before-punctuation, exact book HTML tags, zero singular «вы» or gendered player lines) and re-run `apply`. Do NOT spawn separate fix-workers for heuristic `vy`/`gender` warnings — spot-fix only real issues in one pass.
 
 ## 3. Session Discipline (save cache read)
 - Chain `build-glossary; slice-all` in one command, do NOT re-read finished `out/*.json` files, and call `apply` directly instead of running a separate `audit` first.
