@@ -16,6 +16,53 @@ import eet_tool  # noqa: E402
 
 
 class AuditReportContractTests(unittest.TestCase):
+    def test_isolated_lookup_prepare_audit_apply_smoke(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool = Path(__file__).resolve().parents[1] / "eet_tool.py"
+            bdd_xml = root / "bdd.xml"
+            bdd_xml.write_text(
+                '''<DocumentElement><BDD><GRUP>NPC_</GRUP><CHAMP>FULL</CHAMP><EDID>TestNPC</EDID>
+<ORIGINAL>Test Item</ORIGINAL><TRADUIT>Проверка</TRADUIT></BDD></DocumentElement>''',
+                encoding="utf-8",
+            )
+            db = root / "bdd.sqlite"
+
+            def invoke(*args):
+                return subprocess.run(
+                    [sys.executable, str(tool), *map(str, args)],
+                    cwd=root,
+                    capture_output=True,
+                    check=False,
+                )
+
+            indexed = invoke("index-bdd", "--bdd", bdd_xml, "--db", db)
+            self.assertEqual(indexed.returncode, 0, indexed.stderr.decode(errors="replace"))
+            lookup = invoke("lookup", "Test Item", "--db", db)
+            self.assertEqual(lookup.returncode, 0, lookup.stderr.decode(errors="replace"))
+            self.assertIn(b"Test Item", lookup.stdout)
+
+            mod_path = root / "mod.xml"
+            original = b'''<?xml version="1.0" encoding="utf-8"?>\r\n<DocumentElement>\r\n  <ESP>\r\n    <GRUP>DIAL</GRUP>\r\n    <ID>0001</ID>\r\n    <EDID>Greeting</EDID>\r\n    <CHAMP>FULL</CHAMP>\r\n    <ORIGINAL>Hello.</ORIGINAL>\r\n    <TRADUIT></TRADUIT>\r\n    <INDEX>-1</INDEX>\r\n    <STATUS>0</STATUS>\r\n  </ESP>\r\n</DocumentElement>\r\n'''
+            mod_path.write_bytes(original)
+            work = root / "work"
+            prepared = invoke("prepare", mod_path, "--work", work, "--db", db, "--tm", root / "missing-tm.sqlite")
+            self.assertEqual(prepared.returncode, 0, prepared.stderr.decode(errors="replace"))
+            (work / "out" / "dial_01.json").write_text(json.dumps({"0": "Привет."}, ensure_ascii=False), encoding="utf-8")
+            report_path = work / "audit_report.json"
+
+            audited = invoke("audit", mod_path, "--work", work, "--report", report_path)
+            self.assertEqual(audited.returncode, 0, audited.stderr.decode(errors="replace"))
+            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["summary"]["blocking_count"], 0)
+            applied = invoke("apply", mod_path, "--work", work)
+            self.assertEqual(applied.returncode, 0, applied.stderr.decode(errors="replace"))
+
+            final_text = mod_path.read_text(encoding="utf-8-sig")
+            manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("<TRADUIT>Привет.</TRADUIT>", final_text)
+            self.assertIn("<STATUS>50</STATUS>", final_text)
+            self.assertEqual(manifest["applied_xml_sha256"], hashlib.sha256(mod_path.read_bytes()).hexdigest())
+
     def test_prepare_writes_versioned_source_hash_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
