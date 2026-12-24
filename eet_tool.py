@@ -17,6 +17,7 @@ Commands:
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -32,6 +33,16 @@ REPO_DIR = Path(__file__).resolve().parent
 BUNDLED_BDD_GZ = REPO_DIR / 'data' / 'BDD_Oblivion_Eng-Rus.xml.gz'
 DEFAULT_BDD = BUNDLED_BDD_GZ if BUNDLED_BDD_GZ.exists() else Path(r'D:\Projects\ESP\BDD\BDD_Oblivion_Eng-Rus.xml')
 DEFAULT_DB = REPO_DIR / 'data' / 'bdd.sqlite'
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_json_atomic(path: Path, data: dict):
+    tmp_path = path.with_suffix(path.suffix + '.tmp')
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    os.replace(tmp_path, path)
 
 FORBIDDEN_GLYPHS = set('ёЁ«»—–…“”‘’')
 ENTITY_GROUPS = {
@@ -513,7 +524,9 @@ def cmd_prepare(args):
 
     # Emit compact chunks + manifest
     manifest = {
+        'schema_version': 1,
         'mod_xml': str(mod_path),
+        'source_xml_sha256': _sha256_bytes(raw),
         'total_esps': len(esps),
         'bom': has_bom,
         'crlf': has_crlf,
@@ -1018,6 +1031,18 @@ def cmd_apply(args):
 
     backup = work_dir / 'orig_backup.xml'
     raw_bytes = backup.read_bytes()
+    source_sha256 = _sha256_bytes(raw_bytes)
+    expected_source_sha256 = str(json.loads(manifest_path.read_text(encoding='utf-8')).get('source_xml_sha256') or '').casefold() if manifest_path.exists() else ''
+    if expected_source_sha256 and source_sha256 != expected_source_sha256.removeprefix('sha256:'):
+        sys.exit(f'ABORTED: orig_backup.xml does not match manifest source hash: {backup}')
+    allowed_current_hashes = {source_sha256}
+    if manifest_path.exists():
+        old_manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        applied_hash = str(old_manifest.get('applied_xml_sha256') or '').casefold().removeprefix('sha256:')
+        if applied_hash:
+            allowed_current_hashes.add(applied_hash)
+    if mod_path.exists() and _sha256_bytes(mod_path.read_bytes()) not in allowed_current_hashes and not args.force:
+        sys.exit('ABORTED: target XML changed since prepare/apply; inspect it or pass --force to override.')
     has_bom = raw_bytes.startswith(b'\xef\xbb\xbf')
     raw = raw_bytes.decode('utf-8-sig')
     matches = list(re.finditer(r'  <ESP>.*?</ESP>', raw, flags=re.S))
@@ -1064,6 +1089,12 @@ def cmd_apply(args):
         if tmp_path.exists():
             tmp_path.unlink()
         raise
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.exists() else {}
+    manifest.setdefault('schema_version', 1)
+    manifest.setdefault('mod_xml', str(mod_path))
+    manifest['source_xml_sha256'] = source_sha256
+    manifest['applied_xml_sha256'] = _sha256_bytes(out_bytes)
+    _write_json_atomic(manifest_path, manifest)
     print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated} entries -> STATUS={target_status}, BOM={has_bom})')
 
 
