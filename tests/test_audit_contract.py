@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,44 @@ import eet_tool  # noqa: E402
 
 
 class AuditReportContractTests(unittest.TestCase):
+    def test_audit_cli_writes_report_and_returns_two_for_blocking_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            (work / "out").mkdir()
+            xml_path = work / "mod.xml"
+            xml_path.write_text(
+                '''<?xml version="1.0" encoding="utf-8"?>
+<DocumentElement><ESP><GRUP>DIAL</GRUP><ID>0001</ID><EDID>Greeting</EDID>
+<CHAMP>FULL</CHAMP><ORIGINAL>Hello.</ORIGINAL><TRADUIT></TRADUIT>
+<INDEX>-1</INDEX><STATUS>0</STATUS></ESP></DocumentElement>
+''',
+                encoding="utf-8",
+            )
+            (work / "orig_backup.xml").write_bytes(xml_path.read_bytes())
+            (work / "out" / "dial.json").write_text(json.dumps({"0": "Вы пришли !"}, ensure_ascii=False), encoding="utf-8")
+            report_path = work / "audit_report.json"
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve().parents[1] / "eet_tool.py"),
+                    "audit",
+                    str(xml_path),
+                    "--work",
+                    str(work),
+                    "--report",
+                    str(report_path),
+                ],
+                capture_output=True,
+                check=False,
+            )
+
+            output = result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace")
+            self.assertEqual(result.returncode, 2, output)
+            payload = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["summary"]["blocking_count"], 1)
+            self.assertEqual(payload["summary"]["warning_count"], 1)
+
     def test_report_contains_full_blocking_and_warning_issues(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)

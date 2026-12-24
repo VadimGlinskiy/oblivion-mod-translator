@@ -1050,7 +1050,14 @@ def run_audit(work_dir: Path):
 
 
 def cmd_audit(args):
-    run_audit(Path(args.work))
+    _, _, report = run_audit(Path(args.work))
+    report_path = getattr(args, 'report', None)
+    if report_path:
+        output = Path(report_path)
+        _write_json_atomic(output, report)
+        print(f'Audit JSON: {output}')
+    if report['summary']['blocking_count']:
+        raise SystemExit(2)
 
 
 def cmd_extract_pronouns(args):
@@ -1206,6 +1213,7 @@ def main():
     p6 = sub.add_parser('audit')
     p6.add_argument('mod_xml')
     p6.add_argument('--work', required=True)
+    p6.add_argument('--report', type=Path, default=None, help='write full audit_report.json to this path')
 
     p7 = sub.add_parser('apply')
     p7.add_argument('mod_xml')

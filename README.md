@@ -82,8 +82,8 @@ python eet_tool.py tm-import "D:\Projects\ESP\FinishedMod.xml"
 # Выгрузить из старого перевода только диалоги с "вы" (или "ты") в chunks\pronouns.txt для точечной правки
 python eet_tool.py extract-pronouns --work "work\MyMod" --mode vy
 
-# Проверить перевод (пропуски, cp1251, символы 1С, теги, STATUS=80, вы/род ГГ)
-python eet_tool.py audit "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
+# Проверить перевод и сохранить полный машиночитаемый аудит
+python eet_tool.py audit "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --report "work\MyMod\audit_report.json"
 
 # Записать перевод обратно в XML (STATUS=50, BOM и CRLF не ломаются)
 python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
