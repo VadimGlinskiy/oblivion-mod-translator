@@ -1090,6 +1090,8 @@ def cmd_extract_pronouns(args):
 
 
 def cmd_apply(args):
+    if args.status == 99:
+        sys.exit('ABORTED: STATUS=99 is reserved for the final human validation step and cannot be set by cmd_apply.')
     work_dir = Path(args.work)
     mod_path = Path(args.mod_xml)
     manifest_path = work_dir / 'manifest.json'
@@ -1218,7 +1220,7 @@ def main():
     p7 = sub.add_parser('apply')
     p7.add_argument('mod_xml')
     p7.add_argument('--work', required=True)
-    p7.add_argument('--status', type=int, default=50, help='EET4 STATUS for translated lines (default 50 = under review, NOT 99 validated/green)')
+    p7.add_argument('--status', type=int, default=50, help='EET4 status for translated lines; 99 is prohibited (default 50 = under review)')
     p7.add_argument('--force', action='store_true')
 
     args = p.parse_args()

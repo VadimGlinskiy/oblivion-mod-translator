@@ -14,6 +14,35 @@ import eet_tool  # noqa: E402
 
 
 class AuditReportContractTests(unittest.TestCase):
+    def test_apply_rejects_status_99_before_touching_xml(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            work.mkdir()
+            xml_path = root / "mod.xml"
+            xml_bytes = b"<DocumentElement/>"
+            xml_path.write_bytes(xml_bytes)
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).resolve().parents[1] / "eet_tool.py"),
+                    "apply",
+                    str(xml_path),
+                    "--work",
+                    str(work),
+                    "--status",
+                    "99",
+                    "--force",
+                ],
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"STATUS=99 is reserved", result.stderr)
+            self.assertEqual(xml_path.read_bytes(), xml_bytes)
+
     def test_audit_cli_writes_report_and_returns_two_for_blocking_findings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
