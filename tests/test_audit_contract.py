@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import eet_tool  # noqa: E402
+
+
+class AuditReportContractTests(unittest.TestCase):
+    def test_report_contains_full_blocking_and_warning_issues(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            (work / "out").mkdir()
+            xml = '''<?xml version="1.0" encoding="utf-8"?>
+<DocumentElement><ESP><GRUP>DIAL</GRUP><ID>0001</ID><EDID>Greeting</EDID>
+<CHAMP>FULL</CHAMP><ORIGINAL>Hello.</ORIGINAL><TRADUIT></TRADUIT>
+<INDEX>-1</INDEX><STATUS>0</STATUS></ESP></DocumentElement>
+'''
+            (work / "orig_backup.xml").write_text(xml, encoding="utf-8")
+            (work / "out" / "dial.json").write_text(
+                json.dumps({"0": "Вы пришли !"}, ensure_ascii=False), encoding="utf-8"
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, _, report = eet_tool.run_audit(work)
+
+        schema = json.loads(
+            (Path(__file__).resolve().parents[1] / "audit_report.schema.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(report["schema_version"], "1.0")
+        self.assertEqual(report["producer"], "oblivion-mod-translator")
+        self.assertEqual(report["summary"]["blocking_count"], 1)
+        self.assertEqual(report["summary"]["warning_count"], 1)
+        self.assertEqual(
+            {issue["rule_id"] for issue in report["issues"]},
+            {"space_before_punctuation", "dialogue_vy"},
+        )
+        self.assertTrue(
+            all(
+                set(schema["properties"]["issues"]["items"]["required"]) <= set(issue)
+                for issue in report["issues"]
+            )
+        )
+        self.assertEqual(len(report["source_xml_sha256"]), 64)
+        self.assertEqual(len(report["outputs_sha256"]), 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

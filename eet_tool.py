@@ -841,6 +841,17 @@ def _load_all_outputs(work_dir: Path):
     return merged
 
 
+def _outputs_sha256(work_dir: Path) -> str:
+    digest = hashlib.sha256()
+    out_dir = work_dir / 'out'
+    for path in sorted(out_dir.glob('*.json')):
+        digest.update(path.name.encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(path.read_bytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
 _SECOND_SUBJECT = re.compile(r'\bты\b', re.I)
 _FIRST = re.compile(r'\bя\b', re.I)
 _THIRD = re.compile(r'\b(?:он|она|они|его|ее|ей|ему|их|им)\b', re.I)
@@ -925,7 +936,29 @@ def run_audit(work_dir: Path):
     merged = _load_all_outputs(work_dir)
 
     missing, glyph_err, cp_err, space_err, tag_err, vy_err, ya_err, unreviewed_80 = [], [], [], [], [], [], [], []
+    issues = []
     vy_pat = re.compile(r'\b(вы|вас|вам|вами|ваш\w*)\b', re.I)
+
+    def add_issue(rule_id, severity, idx, element, message, details=None):
+        issues.append({
+            'record_index': idx,
+            'record_id': ':'.join((
+                element.findtext('GRUP') or '',
+                element.findtext('ID') or '',
+                element.findtext('EDID') or '',
+                element.findtext('CHAMP') or '',
+                element.findtext('INDEX') or '',
+            )),
+            'grup': element.findtext('GRUP') or '',
+            'champ': element.findtext('CHAMP') or '',
+            'edid': element.findtext('EDID') or '',
+            'rule_id': rule_id,
+            'severity': severity,
+            'message': message,
+            'original': element.findtext('ORIGINAL') or '',
+            'translation': merged.get(idx, element.findtext('TRADUIT') or ''),
+            'details': details or {},
+        })
 
     for i, e in enumerate(esps):
         g, c, s = e.findtext('GRUP') or '', e.findtext('CHAMP') or '', e.findtext('STATUS') or ''
@@ -938,31 +971,42 @@ def run_audit(work_dir: Path):
 
         if s == '80' and i not in merged:
             unreviewed_80.append((i, g, c, ed, t[:70]))
+            add_issue('unreviewed_status_80', 'error', i, e, 'Перевод имеет статус 80 и требует проверки.', {'status': s})
 
         if not t.strip():
             if g == 'DIAL' and c == 'FULL' and ed in INTERNAL_EMPTY_DIALS:
                 continue
             missing.append((i, g, c, ed, o[:60]))
+            add_issue('missing_translation', 'error', i, e, 'Отсутствует перевод.')
             continue
 
         if has_forbidden(t):
             glyph_err.append((i, g, c, has_forbidden(t), t[:80]))
+            add_issue('forbidden_glyph', 'error', i, e, 'Найдены символы, отсутствующие в шрифте 1С.', {'glyphs': has_forbidden(t)})
         try:
             t.encode('cp1251')
         except UnicodeEncodeError as ex:
             cp_err.append((i, g, c, str(ex)))
+            add_issue('cp1251_encoding', 'error', i, e, 'Перевод не кодируется в cp1251.', {'error': str(ex)})
         if g != 'BOOK' and (' !' in t or ' ?' in t):
             space_err.append((i, g, c, t[:80]))
+            add_issue('space_before_punctuation', 'error', i, e, 'Перед ! или ? стоит пробел.')
         if g == 'BOOK' and c == 'DESC' and i in merged:
             _nq = str.maketrans('“”‘’', '""\'\'')
             _nt = lambda x: '<DROPCAP>' if _ANY_DROPCAP_PAT.fullmatch(x) else x.translate(_nq)
             if [_nt(x) for x in TAG_PAT.findall(o)] != [_nt(x) for x in TAG_PAT.findall(t)]:
                 tag_err.append((i, ed, len(TAG_PAT.findall(o)), len(TAG_PAT.findall(t))))
+                add_issue(
+                    'book_html_tags', 'error', i, e, 'HTML-теги книги не совпадают с оригиналом.',
+                    {'original_tag_count': len(TAG_PAT.findall(o)), 'translation_tag_count': len(TAG_PAT.findall(t))},
+                )
         if i in merged and g in ('DIAL', 'INFO') and vy_pat.search(t):
             vy_err.append((i, g, t[:100]))
+            add_issue('dialogue_vy', 'warning', i, e, 'В диалоге найдено обращение на «вы»; проверьте, не требуется ли «ты».')
         if i in merged and g in ('INFO', 'QUST', 'DIAL'):
             for kind, hit in _gender_issues(t, g, e.findtext('COMMENTAIRE') or ''):
                 ya_err.append((i, g, c, kind, hit))
+                add_issue('player_gender_suspect', 'warning', i, e, 'Возможна форма, указывающая пол игрока.', {'kind': kind, 'excerpt': hit})
 
     print(f'=== AUDIT REPORT ({len(merged)} merged / {len(esps)} total ESP) ===')
     print(f'  Missing translations : {len(missing)}')
@@ -981,7 +1025,28 @@ def run_audit(work_dir: Path):
     for x in vy_err[:10]: print('    VY:', x)
     print(f'  Player-gender suspects: {len(ya_err)} (verify manually!)')
     for x in ya_err[:10]: print('    YA:', x)
-    return esps, merged, (missing, glyph_err, cp_err, space_err, tag_err, unreviewed_80)
+    blocking_issues = [issue for issue in issues if issue['severity'] == 'error']
+    warning_issues = [issue for issue in issues if issue['severity'] == 'warning']
+    counts = lambda entries: dict(sorted(Counter(issue['rule_id'] for issue in entries).items()))
+    manifest_path = work_dir / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.exists() else {}
+    report = {
+        'schema_version': '1.0',
+        'producer': 'oblivion-mod-translator',
+        'mod_xml': manifest.get('mod_xml', ''),
+        'source_xml_sha256': _sha256_bytes(backup.read_bytes()),
+        'outputs_sha256': _outputs_sha256(work_dir),
+        'summary': {
+            'records_total': len(esps),
+            'translations_merged': len(merged),
+            'blocking_count': len(blocking_issues),
+            'warning_count': len(warning_issues),
+            'blocking_by_rule': counts(blocking_issues),
+            'warning_by_rule': counts(warning_issues),
+        },
+        'issues': issues,
+    }
+    return esps, merged, report
 
 
 def cmd_audit(args):
@@ -1025,8 +1090,8 @@ def cmd_apply(args):
         expected_mod = json.loads(manifest_path.read_text(encoding='utf-8')).get('mod_xml')
         if expected_mod and Path(expected_mod).resolve() != mod_path.resolve() and not args.force:
             sys.exit(f'ABORTED: {work_dir} was prepared for {expected_mod}, not {mod_path} (pass --force to override).')
-    esps, merged, (missing, glyph_err, cp_err, space_err, tag_err, unreviewed_80) = run_audit(work_dir)
-    if (missing or glyph_err or cp_err or space_err or tag_err or unreviewed_80) and not args.force:
+    esps, merged, audit_report = run_audit(work_dir)
+    if audit_report['summary']['blocking_count'] and not args.force:
         sys.exit('ABORTED: Fix audit errors first (or pass --force).')
 
     backup = work_dir / 'orig_backup.xml'
