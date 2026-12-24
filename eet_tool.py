@@ -828,14 +828,31 @@ def cmd_tm_import(args):
 # ============================================================================
 def _load_all_outputs(work_dir: Path):
     out_dir = work_dir / 'out'
+    if not out_dir.is_dir():
+        sys.exit(f'ERROR: translator output folder is missing: {out_dir}')
     merged = {}
     for p in sorted(out_dir.glob('*.json')):
-        data = json.loads(p.read_text(encoding='utf-8'))
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+            sys.exit(f'ERROR: invalid JSON in translator output {p}: {ex}')
+        if not isinstance(data, dict):
+            sys.exit(f'ERROR: translator output must be an index-to-text JSON object: {p}')
         for k, v in data.items():
+            if not isinstance(k, str) or not k.isdecimal() or not isinstance(v, str):
+                sys.exit(f'ERROR: translator output entries must map numeric indices to text in {p}: {k!r}')
             merged[int(k)] = v
     dups_file = work_dir / 'dups.json'
     if dups_file.exists():
-        for dup_k, prim_k in json.loads(dups_file.read_text(encoding='utf-8')).items():
+        try:
+            duplicates = json.loads(dups_file.read_text(encoding='utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+            sys.exit(f'ERROR: invalid duplicate map {dups_file}: {ex}')
+        if not isinstance(duplicates, dict):
+            sys.exit(f'ERROR: duplicate map must be a JSON object: {dups_file}')
+        for dup_k, prim_k in duplicates.items():
+            if not str(dup_k).isdecimal() or isinstance(prim_k, bool) or not str(prim_k).isdecimal():
+                sys.exit(f'ERROR: duplicate map indices must be numeric in {dups_file}')
             if int(prim_k) in merged:
                 merged[int(dup_k)] = merged[int(prim_k)]
     return merged

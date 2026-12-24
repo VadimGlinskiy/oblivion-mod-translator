@@ -14,6 +14,32 @@ import eet_tool  # noqa: E402
 
 
 class AuditReportContractTests(unittest.TestCase):
+    def test_output_loader_accepts_existing_index_to_text_work_files_and_dups(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            out = work / "out"
+            out.mkdir()
+            (out / "_bdd_auto.json").write_text(json.dumps({"0": "Имя"}), encoding="utf-8")
+            (out / "status_fixes.json").write_text(json.dumps({"1": "Статус исправлен"}), encoding="utf-8")
+            (work / "dups.json").write_text(json.dumps({"2": "1"}), encoding="utf-8")
+
+            self.assertEqual(
+                eet_tool._load_all_outputs(work),
+                {0: "Имя", 1: "Статус исправлен", 2: "Статус исправлен"},
+            )
+
+    def test_output_loader_rejects_non_index_or_non_text_values(self) -> None:
+        for invalid in ({"bad-index": "text"}, {"0": 3}, ["text"]):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as temporary:
+                work = Path(temporary)
+                out = work / "out"
+                out.mkdir()
+                (out / "bad.json").write_text(json.dumps(invalid), encoding="utf-8")
+
+                with self.assertRaises(SystemExit) as raised:
+                    eet_tool._load_all_outputs(work)
+                self.assertIn("translator output", str(raised.exception))
+
     def test_apply_rejects_status_99_before_touching_xml(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
