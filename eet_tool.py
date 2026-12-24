@@ -359,8 +359,16 @@ def cmd_prepare(args):
     # Backup original (guard against reusing --work for a different mod XML)
     backup = work_dir / 'orig_backup.xml'
     manifest_path = work_dir / 'manifest.json'
-    if backup.exists() and manifest_path.exists():
-        prev_mod = json.loads(manifest_path.read_text(encoding='utf-8')).get('mod_xml')
+    previous_manifest = {}
+    if manifest_path.exists():
+        try:
+            previous_manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError) as ex:
+            sys.exit(f'ABORTED: Invalid manifest {manifest_path}: {ex}')
+        if not isinstance(previous_manifest, dict):
+            sys.exit(f'ABORTED: Manifest must be a JSON object: {manifest_path}')
+    if backup.exists() and previous_manifest:
+        prev_mod = previous_manifest.get('mod_xml')
         if prev_mod and Path(prev_mod).resolve() != mod_path.resolve():
             sys.exit(f'ABORTED: {work_dir} was prepared for {prev_mod}, not {mod_path}. Use a separate --work dir.')
     if not backup.exists():
@@ -537,6 +545,14 @@ def cmd_prepare(args):
         'status_issues': len(status_issues),
         'chunks': {},
     }
+    if (
+        previous_manifest
+        and not previous_manifest.get('source_xml_sha256')
+        and mod_path.exists()
+        and _sha256_bytes(mod_path.read_bytes()) != manifest['source_xml_sha256']
+    ):
+        # Older manifests cannot bind an already-applied target. Preserve their legacy one-run behavior.
+        manifest['legacy_target_unverified'] = True
 
     # Helper to write compact text + metadata json
     def write_ent_chunk(name, items):
@@ -1128,12 +1144,15 @@ def cmd_apply(args):
     if expected_source_sha256 and source_sha256 != expected_source_sha256.removeprefix('sha256:'):
         sys.exit(f'ABORTED: orig_backup.xml does not match manifest source hash: {backup}')
     allowed_current_hashes = {source_sha256}
+    has_manifest_hash_binding = bool(expected_source_sha256)
     if manifest_path.exists():
         old_manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         applied_hash = str(old_manifest.get('applied_xml_sha256') or '').casefold().removeprefix('sha256:')
         if applied_hash:
             allowed_current_hashes.add(applied_hash)
-    if mod_path.exists() and _sha256_bytes(mod_path.read_bytes()) not in allowed_current_hashes and not args.force:
+            has_manifest_hash_binding = True
+    legacy_target_unverified = bool(old_manifest.get('legacy_target_unverified')) if manifest_path.exists() else False
+    if mod_path.exists() and has_manifest_hash_binding and not legacy_target_unverified and _sha256_bytes(mod_path.read_bytes()) not in allowed_current_hashes and not args.force:
         sys.exit('ABORTED: target XML changed since prepare/apply; inspect it or pass --force to override.')
     has_bom = raw_bytes.startswith(b'\xef\xbb\xbf')
     raw = raw_bytes.decode('utf-8-sig')
@@ -1186,6 +1205,7 @@ def cmd_apply(args):
     manifest.setdefault('mod_xml', str(mod_path))
     manifest['source_xml_sha256'] = source_sha256
     manifest['applied_xml_sha256'] = _sha256_bytes(out_bytes)
+    manifest.pop('legacy_target_unverified', None)
     _write_json_atomic(manifest_path, manifest)
     print(f'SUCCESS: Wrote {mod_path} ({len(out_bytes):,} bytes, updated {updated} entries -> STATUS={target_status}, BOM={has_bom})')
 

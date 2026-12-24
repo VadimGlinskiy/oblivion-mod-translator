@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
+import argparse
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,100 @@ import eet_tool  # noqa: E402
 
 
 class AuditReportContractTests(unittest.TestCase):
+    def test_prepare_writes_versioned_source_hash_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mod_path = root / "mod.xml"
+            xml_bytes = b'''<?xml version="1.0" encoding="utf-8"?>
+<DocumentElement><ESP><GRUP>INFO</GRUP><ID>0001</ID><EDID>hello</EDID>
+<CHAMP>NAM1</CHAMP><ORIGINAL>Hello.</ORIGINAL><TRADUIT></TRADUIT>
+<INDEX>-1</INDEX><STATUS>50</STATUS></ESP></DocumentElement>
+'''
+            mod_path.write_bytes(xml_bytes)
+            work = root / "work"
+            args = argparse.Namespace(
+                mod_xml=str(mod_path),
+                work=str(work),
+                db=str(root / "missing-bdd.sqlite"),
+                tm=str(root / "missing-tm.sqlite"),
+                chunk_words=8000,
+            )
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                eet_tool.cmd_prepare(args)
+
+            manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema_version"], 1)
+            self.assertEqual(manifest["source_xml_sha256"], hashlib.sha256(xml_bytes).hexdigest())
+
+    def test_apply_upgrades_legacy_manifest_and_records_applied_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            (work / "out").mkdir(parents=True)
+            backup = work / "orig_backup.xml"
+            backup_bytes = b'''<?xml version="1.0" encoding="utf-8"?>
+<DocumentElement>
+  <ESP><GRUP>DIAL</GRUP><ID>0001</ID><EDID>Greeting</EDID><CHAMP>FULL</CHAMP>
+    <ORIGINAL>Hello.</ORIGINAL><TRADUIT></TRADUIT><INDEX>-1</INDEX><STATUS>0</STATUS>
+  </ESP>
+</DocumentElement>
+'''
+            backup.write_bytes(backup_bytes)
+            mod_path = root / "mod.xml"
+            mod_path.write_bytes(backup_bytes.replace(b"<STATUS>0</STATUS>", b"<STATUS>52</STATUS>"))
+            (work / "manifest.json").write_text(json.dumps({"mod_xml": str(mod_path)}), encoding="utf-8")
+            (work / "out" / "dial.json").write_text(json.dumps({"0": "Привет."}, ensure_ascii=False), encoding="utf-8")
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                eet_tool.cmd_apply(
+                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False)
+                )
+
+            manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema_version"], 1)
+            self.assertEqual(manifest["source_xml_sha256"], hashlib.sha256(backup_bytes).hexdigest())
+            self.assertEqual(manifest["applied_xml_sha256"], hashlib.sha256(mod_path.read_bytes()).hexdigest())
+
+    def test_prepare_and_apply_keep_legacy_work_compatible(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "work"
+            (work / "out").mkdir(parents=True)
+            mod_path = root / "mod.xml"
+            backup_bytes = b'''<?xml version="1.0" encoding="utf-8"?>
+<DocumentElement>
+  <ESP><GRUP>DIAL</GRUP><ID>0001</ID><EDID>Greeting</EDID><CHAMP>FULL</CHAMP>
+    <ORIGINAL>Hello.</ORIGINAL><TRADUIT></TRADUIT><INDEX>-1</INDEX><STATUS>0</STATUS>
+  </ESP>
+</DocumentElement>
+'''
+            backup = work / "orig_backup.xml"
+            backup.write_bytes(backup_bytes)
+            mod_path.write_bytes(backup_bytes.replace(b"<STATUS>0</STATUS>", b"<STATUS>52</STATUS>"))
+            (work / "manifest.json").write_text(json.dumps({"mod_xml": str(mod_path)}), encoding="utf-8")
+            prepare_args = argparse.Namespace(
+                mod_xml=str(mod_path),
+                work=str(work),
+                db=str(root / "missing-bdd.sqlite"),
+                tm=str(root / "missing-tm.sqlite"),
+                chunk_words=8000,
+            )
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                eet_tool.cmd_prepare(prepare_args)
+            manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(manifest["legacy_target_unverified"])
+            (work / "out" / "dial_01.json").write_text(json.dumps({"0": "Привет."}, ensure_ascii=False), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                eet_tool.cmd_apply(
+                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False)
+                )
+
+            manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
+            self.assertNotIn("legacy_target_unverified", manifest)
+            self.assertEqual(manifest["applied_xml_sha256"], hashlib.sha256(mod_path.read_bytes()).hexdigest())
+
     def test_output_loader_accepts_existing_index_to_text_work_files_and_dups(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
