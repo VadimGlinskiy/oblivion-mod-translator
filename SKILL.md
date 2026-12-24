@@ -14,7 +14,7 @@ Use `$REPO\eet_tool.py` (run via `code-slicer` `run_sandbox` or shell) for ALL m
    - **ALLOWED ONLY:** `е`, `Е`, `"`, `-` (` - ` for dash), `...`. Zero spaces before `!` or `?`.
 3. **Addressing the Player:** Always **«ты»** in dialogues (`INFO.NAM1`, `DIAL.FULL`; use «вы» ONLY for genuine plural). In system `MessageBox`/`Message` (`SCPT.SCDA`), standard 1C «вы» or impersonal phrasing is fine.
 4. **Strictly Gender-Neutral Player:** Never assume male or female player! Zero masculine/feminine past-tense verbs or gendered adjectives referring to the player in `QUST.CNAM`, `DIAL.FULL`, or `INFO.NAM1`. For shared multi-gender NPC lines, keep speaker forms gender-neutral too.
-5. **Literary Quality:** Natural Russian matching each NPC's race, role, personality, and `EmotionType`. Translate poems/ballads in meter and rhyme; localize wordplay/puzzles; preserve all book HTML tags (`<br>`, `<font>`, `<DIV>`, `<IMG>`) 1-to-1 and format specifiers (`%s`, `%d`).
+5. **Literary Quality:** Natural Russian matching each NPC's race, role, personality, and `EmotionType`. Translate poems/ballads in meter and rhyme; localize wordplay/puzzles; preserve all book HTML tags (`<br>`, `<font>`, `<DIV>`, `<IMG>`) 1-to-1 and format specifiers (`%s`, `%d`). The sole automated owner of format-specifier parity (`%s`, `%d`, positional formats and game placeholders) is `modqa`'s `technical` analyzer. `eet_tool audit` intentionally does not repeat that check; run the independent QA workflow after translation.
 
 ## 2. Standard Pipeline
 ```powershell

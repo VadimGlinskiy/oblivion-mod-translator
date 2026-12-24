@@ -931,6 +931,7 @@ def _tm_unsafe(text: str) -> bool:
 
 
 def run_audit(work_dir: Path):
+    # Format specifier parity belongs to modqa's technical analyzer; keep this audit focused on Oblivion-specific rules.
     backup = work_dir / 'orig_backup.xml'
     esps = ET.parse(backup).getroot().findall('ESP')
     merged = _load_all_outputs(work_dir)
