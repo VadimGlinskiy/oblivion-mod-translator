@@ -239,5 +239,51 @@ class Opt03UnifiedLoopTests(unittest.TestCase):
             self.assertEqual(sub2["next_action"]["action"], "apply-output")
 
 
+class Opt04CompactAndNormalizationTests(unittest.TestCase):
+    def test_compact_speakers_scenes_and_safe_prose_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_path = root / "opt04.xml"
+            work = root / "work"
+            mod_path.write_text(
+                make_xml([
+                    {"grup": "BOOK", "champ": "DESC", "edid": "Book1", "orig": '&lt;FONT face="3"&gt;Black horse!&lt;/FONT&gt;'},
+                    {"grup": "DIAL", "champ": "FULL", "edid": "ScA", "orig": "Topic A", "status": "50", "trad": "Тема А"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "ScA", "orig": "First line.", "comm": "NPC : Diana | Sex : Female"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "ScA", "orig": "Second line.", "comm": "NPC : Diana | Sex : Female"},
+                ]),
+                encoding="utf-8-sig",
+            )
+            prep = run_cli("prepare", str(mod_path), "--work", str(work))
+            self.assertEqual(prep.returncode, 0, prep.stderr)
+
+            # 1) Book task: submit prose with ё, «», space before ! while HTML tags stay masked -> auto-normalized!
+            nt1 = json.loads(run_cli("next-task", "--work", str(work), "--pack-scenes", "--inline", "auto").stdout)
+            self.assertEqual(nt1["kind"], "book")
+            ans1 = root / "ans1.json"
+            ans1.write_text(
+                json.dumps({"task_id": nt1["task_id"], "translations": {"1": "[[T0]]«Чёрная лошадь» ![[T1]]"}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            sub1 = json.loads(run_cli(
+                "submit-task", "--work", str(work), "--task-id", nt1["task_id"],
+                "--response", str(ans1), "--next", "--inline", "auto",
+            ).stdout)
+            self.assertEqual(sub1["status"], "closed")
+            self.assertEqual(sub1["accepted"], 1)
+            self.assertEqual(sub1["normalized"], 1)
+            book_out = json.loads((work / "out" / "books_01.json").read_text(encoding="utf-8"))
+            self.assertEqual(next(iter(book_out.values())), '<FONT face="3">"Черная лошадь"!</FONT>')
+
+            # 2) Dialogue task: speakers deduplicated into speakers table, scenes grouped explicitly
+            nt2 = sub1["next_task"]
+            pl2 = nt2["task_payload"]
+            self.assertIn("speakers", pl2)
+            self.assertEqual(len(pl2["speakers"]), 1)
+            self.assertIn("scenes", pl2)
+            self.assertEqual(pl2["scenes"][0]["keys"], ["1", "2"])
+            self.assertEqual(pl2["default_meta"], {"grup": "INFO", "champ": "NAM1"})
+
+
 if __name__ == "__main__":
     unittest.main()

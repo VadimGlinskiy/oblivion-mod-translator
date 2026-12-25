@@ -65,6 +65,57 @@ _ANY_MARKER_RE = re.compile(
 )
 
 
+_SPACE_BEFORE_PUNCT_RE = re.compile(r'[ \t]+([!?])')
+_PROSE_GLYPH_MAP = str.maketrans({
+    'ё': 'е',
+    'Ё': 'Е',
+    '«': '"',
+    '»': '"',
+    '“': '"',
+    '”': '"',
+    '‘': "'",
+    '’': "'",
+    '—': '-',
+    '–': '-',
+})
+
+
+def normalize_prose_outside_markers(
+    translated: str,
+    markers: list[dict[str, str]],
+    *,
+    grup: str = '',
+    champ: str = '',
+) -> tuple[str, bool]:
+    """Deterministically normalize 1C-forbidden prose glyphs ONLY outside protected markers.
+
+    Skipped for script records (SCPT / SCTX) so script syntax and quotes are never altered.
+    """
+    if grup == 'SCPT' or champ == 'SCTX' or not translated:
+        return translated, False
+
+    def _norm_segment(seg: str) -> str:
+        out = seg.replace('…', '...').translate(_PROSE_GLYPH_MAP)
+        out = _SPACE_BEFORE_PUNCT_RE.sub(r'\1', out)
+        return out
+
+    if not markers:
+        normed = _norm_segment(translated)
+        return normed, normed != translated
+
+    tokens = [item['token'] for item in markers if item.get('token')]
+    if not tokens:
+        normed = _norm_segment(translated)
+        return normed, normed != translated
+
+    split_re = re.compile('(' + '|'.join(re.escape(tok) for tok in tokens) + ')')
+    parts = split_re.split(translated)
+    token_set = set(tokens)
+    rebuilt = [part if part in token_set else _norm_segment(part) for part in parts]
+    normed = ''.join(rebuilt)
+    return normed, normed != translated
+
+
 def detect_transport_corruption(original: str, translated: str) -> str | None:
     """Detect shell/encoding transport mangling such as PowerShell us-ascii turning Cyrillic into '????'."""
     s = translated.strip()
