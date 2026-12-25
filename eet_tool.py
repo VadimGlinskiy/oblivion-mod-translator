@@ -2958,6 +2958,34 @@ def cmd_import_review(args):
     pipeline.cmd_import_review(sys.modules[__name__], args)
 
 
+def cmd_blind_sample(args):
+    from translator import blind_qa
+    res = blind_qa.build_blind_qa_sample(
+        sys.modules[__name__],
+        xml_a=Path(args.xml_a),
+        xml_b=Path(args.xml_b),
+        out_dir=Path(args.out_dir),
+        work_b=Path(args.work_b) if getattr(args, 'work_b', None) else None,
+        seed=int(args.seed),
+        min_per_type=int(args.min_per_type),
+        auto_sample_percent=float(args.auto_percent),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+def cmd_blind_score(args):
+    from translator import blind_qa
+    res = blind_qa.score_blind_qa(
+        sample_jsonl=Path(args.sample),
+        key_json=Path(args.key),
+        review_time_a_min=args.time_a,
+        review_time_b_min=args.time_b,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if not res['passed_threshold']:
+        raise SystemExit(3)
+
+
 def cmd_progress(args):
     work_dir = Path(args.work).resolve()
     chunk_filter = getattr(args, 'chunk', None)
@@ -3384,6 +3412,21 @@ def main():
     import_rev.add_argument('--input', required=True)
     import_rev.add_argument('--author', default='editor')
 
+    bsample = sub.add_parser('blind-sample', help='generate a blind A-vs-B QA sample with fixed seed (section 9)')
+    bsample.add_argument('--xml-a', required=True)
+    bsample.add_argument('--xml-b', required=True)
+    bsample.add_argument('--out-dir', required=True)
+    bsample.add_argument('--work-b', default=None)
+    bsample.add_argument('--seed', type=int, default=42)
+    bsample.add_argument('--min-per-type', type=int, default=50)
+    bsample.add_argument('--auto-percent', type=float, default=5.0)
+
+    bscore = sub.add_parser('blind-score', help='unblind and score a completed blind_sample.jsonl against section 9 thresholds')
+    bscore.add_argument('--sample', required=True)
+    bscore.add_argument('--key', required=True)
+    bscore.add_argument('--time-a', type=float, default=None)
+    bscore.add_argument('--time-b', type=float, default=None)
+
     p4 = sub.add_parser('build-glossary')
     p4.add_argument('--work', required=True)
 
@@ -3429,6 +3472,8 @@ def main():
         'submit-task': cmd_submit_task,
         'export-review': cmd_export_review,
         'import-review': cmd_import_review,
+        'blind-sample': cmd_blind_sample,
+        'blind-score': cmd_blind_score,
         'build-glossary': cmd_build_glossary,
         'slice-glossary': cmd_slice_glossary,
         'slice-all': cmd_slice_all,
@@ -3437,7 +3482,7 @@ def main():
         'audit': cmd_audit,
         'apply': cmd_apply,
     }
-    modern = args.cmd in ('estimate', 'translate', 'progress', 'next-task', 'submit-task', 'export-review', 'import-review') or (args.cmd == 'apply' and bool(args.output))
+    modern = args.cmd in ('estimate', 'translate', 'progress', 'next-task', 'submit-task', 'export-review', 'import-review', 'blind-sample', 'blind-score') or (args.cmd == 'apply' and bool(args.output))
     try:
         handlers[args.cmd](args)
     except SystemExit as ex:
