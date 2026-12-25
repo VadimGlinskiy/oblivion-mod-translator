@@ -79,6 +79,10 @@ python eet_tool.py lookup "Champion of Cyrodiil" "Mundane Ring" "Blackwood Compa
 # Проверить XML, подставить ваниль 1С, убрать дубли и порезать на куски
 python eet_tool.py prepare "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 
+# Перевести только выбранные категории (например, только предметы/имена/локации без диалогов)
+python eet_tool.py prepare "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --only entity
+python eet_tool.py prepare "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --only entity,quest
+
 # Посчитать объём и прогноз токенов до запуска (без сети и без создания папки work)
 python eet_tool.py estimate "D:\Projects\ESP\MyMod.xml" --config config.example.json --report "estimate.json"
 
@@ -125,6 +129,7 @@ python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 ```
 
 **Ещё из полезного:**
+- **Выборочный перевод (`--only`):** если не нужно переводить весь мод целиком (например, нужны только названия предметов, заклинаний и локаций без тысяч строк диалогов), передай в `prepare` флаг `--only entity` (или список через запятую из `entity`, `script`, `quest`, `book`, `dialogue`). Скрипт проверит и соберёт в `_ru.xml` только выбранные категории, а остальные записи оставит нетронутыми.
 - **Облако и лимит денег:** `translate` поддерживает `--mode cloud` и `--mode hybrid` (книги в облако, остальное локально), но только если явно включено `allow_cloud: true` в [config.example.json](config.example.json), ключ лежит в переменной окружения, указаны тарифы и задан лимит (`--max-cost-usd`). Перед каждым платным запросом скрипт резервирует его максимальную цену — перерасхода не будет.
 - **Переключатель режима:** можно не писать `--mode` каждый раз, а задать переменную окружения прямо в окне PowerShell перед запуском:
   ```powershell
