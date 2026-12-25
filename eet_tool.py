@@ -3398,12 +3398,18 @@ def main():
     next_task.add_argument('--pack-scenes', dest='pack_scenes', action='store_true', default=None, help='pack consecutive small dialogue scenes whole into one batch')
     next_task.add_argument('--no-pack-scenes', dest='pack_scenes', action='store_false', help='disable scene packing (strict 1 scene per task)')
     next_task.add_argument('--context-tokens', type=int, default=None)
+    next_task.add_argument('--inline', nargs='?', const='auto', default='off', choices=['off', 'auto', 'always'], help='embed task JSON in stdout when within --inline-max-bytes (always writes task_file backup)')
+    next_task.add_argument('--inline-max-bytes', type=int, default=8192)
     next_task.add_argument('--db', default=str(DEFAULT_DB))
 
     submit_task = sub.add_parser('submit-task', help='validate and accept an agent JSON response for an open task')
     submit_task.add_argument('--work', required=True)
     submit_task.add_argument('--task-id', required=True)
     submit_task.add_argument('--response', required=True)
+    submit_task.add_argument('--next', action='store_true', help='immediately issue the next task in the same CLI call')
+    submit_task.add_argument('--inline', nargs='?', const='auto', default='off', choices=['off', 'auto', 'always'], help='when used with --next, embed next task JSON in stdout up to --inline-max-bytes')
+    submit_task.add_argument('--inline-max-bytes', type=int, default=8192)
+    submit_task.add_argument('--db', default=str(DEFAULT_DB))
 
     export_rev = sub.add_parser('export-review', help='export pending review items to JSONL')
     export_rev.add_argument('--work', required=True)

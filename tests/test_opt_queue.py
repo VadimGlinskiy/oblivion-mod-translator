@@ -187,5 +187,57 @@ class Opt02PackingTests(unittest.TestCase):
             self.assertEqual(saved["max_rows"], 5)
 
 
+class Opt03UnifiedLoopTests(unittest.TestCase):
+    def test_submit_next_inline_and_max_bytes_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_path = root / "opt03.xml"
+            work = root / "work"
+            mod_path.write_text(
+                make_xml([
+                    {"grup": "WEAP", "champ": "FULL", "edid": "W1", "orig": "Iron Dagger"},
+                    {"grup": "DIAL", "champ": "FULL", "edid": "T1", "orig": "Topic One", "status": "50", "trad": "Тема 1"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "T1", "orig": "Hello there, traveler.", "comm": "NPC : Guard | Sex : Male"},
+                ]),
+                encoding="utf-8-sig",
+            )
+            prep = run_cli("prepare", str(mod_path), "--work", str(work))
+            self.assertEqual(prep.returncode, 0, prep.stderr)
+
+            # 1) next-task --inline auto embeds task_payload AND writes task_file backup
+            nt1 = json.loads(run_cli("next-task", "--work", str(work), "--inline", "auto").stdout)
+            self.assertEqual(nt1["state"], "ready")
+            self.assertIn("task_payload", nt1)
+            self.assertTrue(Path(nt1["task_file"]).is_file())
+            self.assertEqual(nt1["task_payload"]["targets"]["1"], "Iron Dagger")
+
+            # 2) submit-task --next --inline auto with tiny --inline-max-bytes triggers inline_omitted fallback
+            ans1 = root / "ans1.json"
+            ans1.write_text(json.dumps({"task_id": nt1["task_id"], "translations": {"1": "Железный кинжал"}}, ensure_ascii=False), encoding="utf-8")
+            sub1 = json.loads(run_cli(
+                "submit-task", "--work", str(work), "--task-id", nt1["task_id"],
+                "--response", str(ans1), "--next", "--inline", "auto", "--inline-max-bytes", "1024",
+            ).stdout)
+            self.assertEqual(sub1["status"], "closed")
+            self.assertIn("next_task", sub1)
+            nt2 = sub1["next_task"]
+            self.assertEqual(nt2["state"], "ready")
+            self.assertTrue(Path(nt2["task_file"]).is_file())
+            if nt2["inline_bytes"] > 1024:
+                self.assertTrue(nt2.get("inline_omitted"))
+                self.assertNotIn("task_payload", nt2)
+
+            # 3) submit-task --next on final task returns next_task.state == "complete"
+            ans2 = root / "ans2.json"
+            ans2.write_text(json.dumps({"task_id": nt2["task_id"], "translations": {"1": "Привет, путник."}}, ensure_ascii=False), encoding="utf-8")
+            sub2 = json.loads(run_cli(
+                "submit-task", "--work", str(work), "--task-id", nt2["task_id"],
+                "--response", str(ans2), "--next", "--inline", "auto",
+            ).stdout)
+            self.assertEqual(sub2["status"], "closed")
+            self.assertEqual(sub2["next_task"]["state"], "complete")
+            self.assertEqual(sub2["next_action"]["action"], "apply-output")
+
+
 if __name__ == "__main__":
     unittest.main()

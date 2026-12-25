@@ -535,9 +535,18 @@ def _pack_next_batch(
     return selected, []
 
 
-def build_progress_snapshot(tool, work_dir: Path, *, chunk_name: str | None = None) -> dict[str, Any]:
-    manifest, registry, esps = _load_project_context(tool, work_dir)
-    state = ProjectState(work_dir)
+def build_progress_snapshot(
+    tool,
+    work_dir: Path,
+    *,
+    chunk_name: str | None = None,
+    loaded: tuple[dict[str, Any], dict[str, Any], list, ProjectState] | None = None,
+) -> dict[str, Any]:
+    if loaded is not None:
+        manifest, registry, esps, state = loaded
+    else:
+        manifest, registry, esps = _load_project_context(tool, work_dir)
+        state = ProjectState(work_dir)
     valid_merged, invalid_by_file, output_error = _get_validated_map(tool, work_dir, esps, registry, state)
 
     chunk_statuses = {
@@ -671,10 +680,36 @@ def build_progress_snapshot(tool, work_dir: Path, *, chunk_name: str | None = No
     return snapshot
 
 
-def cmd_next_task(tool, args) -> None:
-    work_dir = Path(args.work).resolve()
-    manifest, registry, esps = _load_project_context(tool, work_dir)
-    state = ProjectState(work_dir)
+def _attach_inline_payload(
+    resp: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    inline_mode: str,
+    inline_max_bytes: int,
+) -> None:
+    if inline_mode not in ('auto', 'always'):
+        return
+    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    resp['inline_bytes'] = len(raw_bytes)
+    if inline_mode == 'always' or len(raw_bytes) <= inline_max_bytes:
+        resp['task_payload'] = payload
+    else:
+        resp['inline_omitted'] = True
+
+
+def _issue_next_task(
+    tool,
+    work_dir: Path,
+    args,
+    *,
+    loaded: tuple[dict[str, Any], dict[str, Any], list, ProjectState] | None = None,
+) -> dict[str, Any]:
+    if loaded is not None:
+        manifest, registry, esps, state = loaded
+    else:
+        manifest, registry, esps = _load_project_context(tool, work_dir)
+        state = ProjectState(work_dir)
+        loaded = (manifest, registry, esps, state)
     try:
         state.init_schema(
             source_xml_sha256=manifest['source_xml_sha256'],
@@ -684,17 +719,19 @@ def cmd_next_task(tool, args) -> None:
     except ValueError as ex:
         tool._modern_fail(6, f'INCOMPATIBLE WORK: {ex}')
 
-    # Check blockers / reviews first
-    snapshot = build_progress_snapshot(tool, work_dir)
+    inline_mode = str(getattr(args, 'inline', 'off') or 'off')
+    inline_max_bytes = max(1024, int(getattr(args, 'inline_max_bytes', 8192) or 8192))
+
+    # Check blockers / reviews first (reusing already-loaded project context!)
+    snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
     if snapshot['blocked_count'] > 0:
-        print(json.dumps({
+        return {
             'schema_version': 1,
             'state': 'blocked',
             'blocked_count': snapshot['blocked_count'],
             'stop_reason': snapshot['stop_reason'],
             'next_action': snapshot['next_action'],
-        }, ensure_ascii=False, indent=2))
-        return
+        }
 
     # Idempotency: return existing open task if still valid
     open_task = state.get_open_task()
@@ -702,7 +739,7 @@ def cmd_next_task(tool, args) -> None:
         task_path = Path(open_task['task_file'])
         if open_task['source_xml_sha256'] == manifest['source_xml_sha256'] and task_path.is_file():
             key_map = json.loads(open_task['key_map_json'])
-            print(json.dumps({
+            resp: dict[str, Any] = {
                 'schema_version': 1,
                 'state': 'ready',
                 'task_id': open_task['task_id'],
@@ -715,8 +752,14 @@ def cmd_next_task(tool, args) -> None:
                     'work': str(work_dir),
                     'task_id': open_task['task_id'],
                 },
-            }, ensure_ascii=False, indent=2))
-            return
+            }
+            if inline_mode in ('auto', 'always'):
+                try:
+                    existing_payload = json.loads(task_path.read_text(encoding='utf-8'))
+                    _attach_inline_payload(resp, existing_payload, inline_mode=inline_mode, inline_max_bytes=inline_max_bytes)
+                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                    resp['inline_omitted'] = True
+            return resp
 
     valid_merged, _, _ = _get_validated_map(tool, work_dir, esps, registry, state)
     units = _ordered_work_units(manifest, registry)
@@ -731,20 +774,18 @@ def cmd_next_task(tool, args) -> None:
 
     if next_unit is None:
         if snapshot['review_count'] > 0:
-            print(json.dumps({
+            return {
                 'schema_version': 1,
                 'state': 'review',
                 'review_count': snapshot['review_count'],
                 'stop_reason': 'mandatory_review_pending',
                 'next_action': snapshot['next_action'],
-            }, ensure_ascii=False, indent=2))
-            return
-        print(json.dumps({
+            }
+        return {
             'schema_version': 1,
             'state': 'complete',
             'next_action': snapshot['next_action'],
-        }, ensure_ascii=False, indent=2))
-        return
+        }
 
     q_settings = _resolve_queue_settings(tool, work_dir, args, next_unit['kind'])
     context_tokens = q_settings['context_tokens']
@@ -831,7 +872,7 @@ def cmd_next_task(tool, args) -> None:
 
     # Final serialized JSON budget check: shrink batch if rendered payload exceeds token budget.
     scene_lookup_for_shrink = (
-        _build_dialogue_scene_lookup(esps, set(unit['expected_indices']))
+        _build_dialogue_scene_lookup(esps, set(next_unit['expected_indices']))
         if next_unit['kind'] == 'dialogue' and pack_scenes
         else {}
     )
@@ -842,7 +883,6 @@ def cmd_next_task(tool, args) -> None:
         actual_out = sum(tool._output_token_estimate(esps[i].findtext('ORIGINAL') or '', upper=True) for i in selected)
         if actual_in <= final_in_budget and actual_out <= eff_out:
             break
-        # Drop last whole scene when packing multiple scenes, otherwise shrink by ~25% (at least 1).
         if scene_lookup_for_shrink:
             last_sc = scene_lookup_for_shrink.get(selected[-1])
             last_sc_id = last_sc['scene_idx'] if last_sc is not None else None
@@ -856,7 +896,6 @@ def cmd_next_task(tool, args) -> None:
                 selected = selected[:max(1, (len(selected) * 3) // 4)]
         else:
             selected = selected[:max(1, (len(selected) * 3) // 4)]
-        # Filter base_context headers to only scenes still in selected
         sel_edids = {esps[i].findtext('EDID') or '' for i in selected}
         base_context = [
             c for c in base_context
@@ -878,7 +917,7 @@ def cmd_next_task(tool, args) -> None:
         source_xml_sha256=manifest['source_xml_sha256'],
         key_map=key_map,
     )
-    print(json.dumps({
+    resp = {
         'schema_version': 1,
         'state': 'ready',
         'task_id': task_id,
@@ -891,7 +930,18 @@ def cmd_next_task(tool, args) -> None:
             'work': str(work_dir),
             'task_id': task_id,
         },
-    }, ensure_ascii=False, indent=2))
+    }
+    _attach_inline_payload(resp, payload, inline_mode=inline_mode, inline_max_bytes=inline_max_bytes)
+    return resp
+
+
+def cmd_next_task(tool, args) -> None:
+    work_dir = Path(args.work).resolve()
+    resp = _issue_next_task(tool, work_dir, args)
+    if 'task_payload' in resp:
+        print(json.dumps(resp, ensure_ascii=False, separators=(',', ':')))
+    else:
+        print(json.dumps(resp, ensure_ascii=False, indent=2))
 
 
 def _ensure_derived_outputs(
@@ -992,6 +1042,8 @@ def cmd_submit_task(tool, args) -> None:
 
     manifest, registry, esps = _load_project_context(tool, work_dir)
     state = ProjectState(work_dir)
+    loaded = (manifest, registry, esps, state)
+    want_next = bool(getattr(args, 'next', False))
     task = state.get_task(args.task_id)
     if task is None:
         tool._modern_fail(3, f'TASK ERROR: unknown task_id {args.task_id!r} for project {work_dir}')
@@ -1008,13 +1060,23 @@ def cmd_submit_task(tool, args) -> None:
         json.dumps(raw_response, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
     ).hexdigest()
 
+    def _emit_submit_result(res: dict[str, Any]) -> None:
+        if want_next:
+            nt_res = _issue_next_task(tool, work_dir, args, loaded=loaded)
+            res['next_task'] = nt_res
+            res['next_action'] = nt_res.get('next_action', res.get('next_action'))
+        if want_next and isinstance(res.get('next_task'), dict) and 'task_payload' in res['next_task']:
+            print(json.dumps(res, ensure_ascii=False, separators=(',', ':')))
+        else:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+
     key_map: dict[str, dict[str, Any]] = json.loads(task['key_map_json'])
     output_rel = task['output_rel']
     if task['status'] == 'closed':
         if task['response_sha256'] == canonical_sha:
             published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
-            snapshot = build_progress_snapshot(tool, work_dir)
-            print(json.dumps({
+            snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
+            _emit_submit_result({
                 'schema_version': 1,
                 'task_id': args.task_id,
                 'status': 'already_closed',
@@ -1023,7 +1085,7 @@ def cmd_submit_task(tool, args) -> None:
                 'rejected': 0,
                 'output_published': published,
                 'next_action': snapshot['next_action'],
-            }, ensure_ascii=False, indent=2))
+            })
             return
         tool._modern_fail(
             3,
@@ -1032,8 +1094,8 @@ def cmd_submit_task(tool, args) -> None:
         )
     if task['status'] == 'partial' and task['response_sha256'] == canonical_sha:
         published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
-        snapshot = build_progress_snapshot(tool, work_dir)
-        print(json.dumps({
+        snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
+        _emit_submit_result({
             'schema_version': 1,
             'task_id': args.task_id,
             'status': 'already_partial',
@@ -1041,7 +1103,7 @@ def cmd_submit_task(tool, args) -> None:
             'rejected': 0,
             'output_published': published,
             'next_action': snapshot['next_action'],
-        }, ensure_ascii=False, indent=2))
+        })
         return
     if task['status'] != 'open':
         tool._modern_fail(
@@ -1132,7 +1194,7 @@ def cmd_submit_task(tool, args) -> None:
 
     published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
 
-    snapshot = build_progress_snapshot(tool, work_dir)
+    snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
     result: dict[str, Any] = {
         'schema_version': 1,
         'task_id': args.task_id,
@@ -1147,4 +1209,4 @@ def cmd_submit_task(tool, args) -> None:
         result['warnings'] = _summarize_warnings(all_warnings)
     if rejected_details:
         result['rejected_keys'] = rejected_details
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    _emit_submit_result(result)
