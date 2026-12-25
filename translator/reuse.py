@@ -166,7 +166,7 @@ def lookup_trusted_tm_exact(
         return {'status': 'conflict', 'translation': None, 'candidates': candidates}
 
     chosen = distinct_trads[0]
-    if grup == 'INFO' and champ == 'NAM1' and tm_unsafe_fn is not None and tm_unsafe_fn(chosen):
+    if grup == 'INFO' and champ in ('NAM1', 'NAME') and tm_unsafe_fn is not None and tm_unsafe_fn(chosen):
         return {'status': 'unsafe', 'translation': None, 'candidates': candidates}
     return {'status': 'hit', 'translation': chosen, 'candidates': candidates}
 
@@ -267,7 +267,7 @@ DEFAULT_TEMPLATE_FIELDS = frozenset({
     'ALCH.FULL', 'INGR.FULL', 'MISC.FULL', 'KEYM.FULL',
     'SLGM.FULL', 'APPA.FULL',
 })
-FORBIDDEN_TEMPLATE_FIELDS = frozenset({'BOOK.DESC', 'INFO.NAM1', 'DIAL.FULL', 'SCPT.SCDA', 'QUST.CNAM'})
+FORBIDDEN_TEMPLATE_FIELDS = frozenset({'BOOK.DESC', 'INFO.NAM1', 'INFO.NAME', 'DIAL.FULL', 'SCPT.SCDA', 'QUST.CNAM'})
 
 
 def russian_plural_form(n: int, forms: tuple[str, str, str] | list[str]) -> str:

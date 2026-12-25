@@ -86,16 +86,25 @@ def normalize_prose_outside_markers(
     *,
     grup: str = '',
     champ: str = '',
+    forbidden_glyphs: set[str] | frozenset[str] | None = None,
 ) -> tuple[str, bool]:
-    """Deterministically normalize 1C-forbidden prose glyphs ONLY outside protected markers.
+    """Deterministically normalize game-forbidden prose glyphs ONLY outside protected markers.
 
     Skipped for script records (SCPT / SCTX) so script syntax and quotes are never altered.
     """
     if grup == 'SCPT' or champ == 'SCTX' or not translated:
         return translated, False
 
+    forb = set('ёЁ«»—–…“”‘’') if forbidden_glyphs is None else set(forbidden_glyphs)
+    active_map = {ord(k): v for k, v in {
+        'ё': 'е', 'Ё': 'Е', '«': '"', '»': '"', '“': '"', '”': '"', '‘': "'", '’': "'", '—': '-', '–': '-',
+    }.items() if k in forb}
+    replace_ellipsis = '…' in forb
+
     def _norm_segment(seg: str) -> str:
-        out = seg.replace('…', '...').translate(_PROSE_GLYPH_MAP)
+        out = seg.replace('…', '...') if replace_ellipsis else seg
+        if active_map:
+            out = out.translate(active_map)
         out = _SPACE_BEFORE_PUNCT_RE.sub(r'\1', out)
         return out
 

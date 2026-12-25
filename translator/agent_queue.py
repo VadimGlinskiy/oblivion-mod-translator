@@ -24,6 +24,20 @@ BASE_1C_RULES = (
     'Ответ: JSON {"task_id":"<id>","translations":{"1":"..."}}.'
 )
 
+
+def build_base_rules(tool) -> str:
+    game_label = getattr(tool, 'GAME_LABEL', '1C Oblivion')
+    enc = 'cp1251' if getattr(tool, 'CP1251', True) else 'UTF-8'
+    forb = getattr(tool, 'FORBIDDEN_GLYPHS', set('ёЁ«»—–…“”‘’'))
+    forb_str = ''.join(sorted(forb)) if forb else ''
+    glyph_clause = f'Без {forb_str} и пробелов перед !/?. ' if forb_str else 'Без пробелов перед !/?. '
+    return (
+        f'EN->RU ({game_label}, {enc}). Переведи только targets; context только для чтения. '
+        f'Сохрани смысл, числа, отрицания и все маркеры ([[T0]], [[P1]]) в том же порядке. '
+        f'{glyph_clause}'
+        'Ответ: JSON {"task_id":"<id>","translations":{"1":"..."}}.'
+    )
+
 KIND_RULES = {
     'status_review': 'Проверь старый перевод (STATUS=80/98) и верни исправленный 1C-вариант.',
     'entity': 'Названия сущностей, локаций, предметов и имен в стиле 1С.',
@@ -144,7 +158,7 @@ def _build_dialogue_scene_lookup(esps: list, expected_set: set[int]) -> dict[int
             if current is not None:
                 scenes.append(current)
             current = {'scene_idx': idx, 'rows': [idx]}
-        elif g == 'INFO' and c in ('NAM1', 'SCTX') and current is not None:
+        elif g == 'INFO' and c in ('NAM1', 'NAME', 'SCTX') and current is not None:
             current['rows'].append(idx)
     if current is not None:
         scenes.append(current)
@@ -447,7 +461,7 @@ def _pack_next_batch(
                 h_idx = first_scene['scene_idx']
                 preceding = [
                     i for i in first_scene['rows'][:first_pos]
-                    if i != h_idx and (esps[i].findtext('CHAMP') or '') == 'NAM1'
+                    if i != h_idx and (esps[i].findtext('CHAMP') or '') in ('NAM1', 'NAME')
                 ][-2:]
                 for pidx in preceding:
                     meta = tool._compact_meta(tool.strip_noisy_comm(esps[pidx].findtext('COMMENTAIRE') or ''))
@@ -508,7 +522,7 @@ def _pack_next_batch(
             # Up to 2 preceding INFO.NAM1 lines in the same scene
             preceding = [
                 i for i in scene['rows'][:first_pos]
-                if i != header_idx and (esps[i].findtext('CHAMP') or '') == 'NAM1'
+                if i != header_idx and (esps[i].findtext('CHAMP') or '') in ('NAM1', 'NAME')
             ][-2:]
             for pidx in preceding:
                 meta = tool._compact_meta(tool.strip_noisy_comm(esps[pidx].findtext('COMMENTAIRE') or ''))
@@ -895,7 +909,7 @@ def _issue_next_task(
             'task_id': task_id,
             'kind': next_unit['kind'],
             'chunk': next_unit['chunk'],
-            'rules': BASE_1C_RULES + ' ' + KIND_RULES.get(next_unit['kind'], ''),
+            'rules': build_base_rules(tool) + ' ' + KIND_RULES.get(next_unit['kind'], ''),
         }
         if default_meta:
             pl['default_meta'] = default_meta
@@ -1188,6 +1202,7 @@ def cmd_submit_task(tool, args) -> None:
             meta['markers'],
             grup=esps[idx].findtext('GRUP') or '',
             champ=esps[idx].findtext('CHAMP') or '',
+            forbidden_glyphs=getattr(tool, 'FORBIDDEN_GLYPHS', None),
         )
         restored, marker_errors = restore_text(norm_val, meta['markers'], original_text=orig_now)
         if marker_errors or restored is None:
