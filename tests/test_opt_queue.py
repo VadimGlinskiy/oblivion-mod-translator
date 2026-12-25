@@ -140,5 +140,52 @@ class Opt01ReliabilityTests(unittest.TestCase):
             self.assertTrue(out_file.is_file())
 
 
+class Opt02PackingTests(unittest.TestCase):
+    def test_whole_scene_packing_avoids_splits_and_persists_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_path = root / "opt02.xml"
+            work = root / "work"
+            mod_path.write_text(
+                make_xml([
+                    # Scene 1: 2 targets
+                    {"grup": "DIAL", "champ": "FULL", "edid": "Sc1", "orig": "Topic One", "status": "50", "trad": "Тема 1"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Sc1", "orig": "Line 1A.", "comm": "NPC : Alice | Sex : Female"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Sc1", "orig": "Line 1B.", "comm": "NPC : Alice | Sex : Female"},
+                    # Scene 2: 2 targets
+                    {"grup": "DIAL", "champ": "FULL", "edid": "Sc2", "orig": "Topic Two", "status": "50", "trad": "Тема 2"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Sc2", "orig": "Line 2A.", "comm": "NPC : Bob | Sex : Male"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Sc2", "orig": "Line 2B.", "comm": "NPC : Bob | Sex : Male"},
+                    # Scene 3: 2 targets (would split if naive row packing with max-rows=5, must defer whole to batch 2!)
+                    {"grup": "DIAL", "champ": "FULL", "edid": "Sc3", "orig": "Topic Three", "status": "50", "trad": "Тема 3"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Sc3", "orig": "Line 3A.", "comm": "NPC : Cara | Sex : Female"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Sc3", "orig": "Line 3B.", "comm": "NPC : Cara | Sex : Female"},
+                ]),
+                encoding="utf-8-sig",
+            )
+            prep = run_cli("prepare", str(mod_path), "--work", str(work))
+            self.assertEqual(prep.returncode, 0, prep.stderr)
+
+            # Batch 1: max-rows=5 with --pack-scenes must pack Sc1+Sc2 (4 rows), deferring Sc3 whole!
+            nt1 = json.loads(run_cli("next-task", "--work", str(work), "--pack-scenes", "--max-rows", "5").stdout)
+            self.assertEqual(nt1["target_count"], 4)
+            ans1 = root / "ans1.json"
+            ans1.write_text(
+                json.dumps({"task_id": nt1["task_id"], "translations": {"1": "Строка 1А.", "2": "Строка 1Б.", "3": "Строка 2А.", "4": "Строка 2Б."}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            sub1 = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt1["task_id"], "--response", str(ans1)).stdout)
+            self.assertEqual(sub1["status"], "closed")
+
+            # Batch 2: WITHOUT repeating --pack-scenes or --max-rows, persisted settings must apply and give Sc3 (2 rows)
+            nt2 = json.loads(run_cli("next-task", "--work", str(work)).stdout)
+            self.assertEqual(nt2["target_count"], 2)
+            settings_file = work / "state" / "queue_settings.json"
+            self.assertTrue(settings_file.is_file())
+            saved = json.loads(settings_file.read_text(encoding="utf-8"))
+            self.assertTrue(saved["pack_scenes"])
+            self.assertEqual(saved["max_rows"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

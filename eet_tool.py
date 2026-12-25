@@ -3394,9 +3394,10 @@ def main():
 
     next_task = sub.add_parser('next-task', help='issue the next compact file-based task for an agent')
     next_task.add_argument('--work', required=True)
-    next_task.add_argument('--max-rows', type=int, default=32)
-    next_task.add_argument('--pack-scenes', action='store_true', help='pack consecutive small dialogue scenes into one batch up to --max-rows')
-    next_task.add_argument('--context-tokens', type=int, default=8192)
+    next_task.add_argument('--max-rows', type=int, default=None)
+    next_task.add_argument('--pack-scenes', dest='pack_scenes', action='store_true', default=None, help='pack consecutive small dialogue scenes whole into one batch')
+    next_task.add_argument('--no-pack-scenes', dest='pack_scenes', action='store_false', help='disable scene packing (strict 1 scene per task)')
+    next_task.add_argument('--context-tokens', type=int, default=None)
     next_task.add_argument('--db', default=str(DEFAULT_DB))
 
     submit_task = sub.add_parser('submit-task', help='validate and accept an agent JSON response for an open task')

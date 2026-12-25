@@ -294,6 +294,76 @@ def _adjacent_sctx(tool, esps: list, idx: int) -> str:
     return ''
 
 
+DEFAULT_MAX_ROWS_BY_KIND: dict[str, int] = {
+    'entity': 100,
+    'script': 30,
+    'quest': 24,
+    'dialogue': 45,
+    'book': 4,
+    'status_review': 32,
+    'manual': 32,
+}
+
+
+def _queue_settings_path(work_dir: Path) -> Path:
+    return work_dir / 'state' / 'queue_settings.json'
+
+
+def _load_queue_settings(work_dir: Path) -> dict[str, Any]:
+    path = _queue_settings_path(work_dir)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+
+
+def _resolve_queue_settings(tool, work_dir: Path, args, kind: str) -> dict[str, Any]:
+    saved = _load_queue_settings(work_dir)
+    changed = False
+
+    arg_pack = getattr(args, 'pack_scenes', None)
+    if arg_pack is not None:
+        pack_scenes = bool(arg_pack)
+        if saved.get('pack_scenes') != pack_scenes:
+            saved['pack_scenes'] = pack_scenes
+            changed = True
+    else:
+        pack_scenes = bool(saved.get('pack_scenes', False))
+
+    arg_ctx = getattr(args, 'context_tokens', None)
+    if arg_ctx is not None:
+        context_tokens = max(2048, int(arg_ctx))
+        if saved.get('context_tokens') != context_tokens:
+            saved['context_tokens'] = context_tokens
+            changed = True
+    else:
+        context_tokens = int(saved.get('context_tokens', 8192) or 8192)
+
+    arg_rows = getattr(args, 'max_rows', None)
+    if arg_rows is not None:
+        max_rows = max(1, int(arg_rows))
+        if saved.get('max_rows') != max_rows:
+            saved['max_rows'] = max_rows
+            changed = True
+    elif isinstance(saved.get('max_rows'), int) and saved['max_rows'] > 0:
+        max_rows = int(saved['max_rows'])
+    else:
+        max_rows = DEFAULT_MAX_ROWS_BY_KIND.get(kind, 32)
+
+    if changed:
+        _queue_settings_path(work_dir).parent.mkdir(parents=True, exist_ok=True)
+        tool._write_json_atomic(_queue_settings_path(work_dir), saved)
+
+    return {
+        'pack_scenes': pack_scenes,
+        'context_tokens': context_tokens,
+        'max_rows': max_rows,
+    }
+
+
 def _pack_next_batch(
     tool,
     unit: dict[str, Any],
@@ -303,6 +373,7 @@ def _pack_next_batch(
     context_tokens: int,
     max_rows: int,
     pack_scenes: bool = False,
+    valid_merged: dict[int, str] | None = None,
 ) -> tuple[list[int], list[dict[str, Any]]]:
     """Select the next batch of target indices and read-only scene context within window budget."""
     cfg = tool._estimate_config(None)
@@ -310,30 +381,87 @@ def _pack_next_batch(
     eff_out = min(cfg['max_output_tokens'], (context_tokens * 1600) // 4096) if 4096 <= context_tokens < 8192 else cfg['max_output_tokens']
     capacity = max(256, context_tokens - eff_out - cfg['reserve_tokens'] - cfg['prompt_tokens'])
     limit_rows = max(1, max_rows)
+    merged = valid_merged or {}
 
     if unit['kind'] == 'dialogue':
         scene_lookup = _build_dialogue_scene_lookup(esps, set(unit['expected_indices']))
         if pack_scenes:
+            # Group remaining indices into ordered scene groups so small scenes are never split.
+            scene_groups: list[tuple[dict[str, Any] | None, list[int]]] = []
+            group_pos: dict[int, int] = {}
+            for idx in remaining:
+                sc = scene_lookup.get(idx)
+                sc_key = sc['scene_idx'] if sc is not None else -idx - 1
+                if sc_key in group_pos:
+                    scene_groups[group_pos[sc_key]][1].append(idx)
+                else:
+                    group_pos[sc_key] = len(scene_groups)
+                    scene_groups.append((sc, [idx]))
+
             selected: list[int] = []
             used_in = used_out = 0
-            context_rows: list[dict[str, Any]] = []
-            seen_headers: set[int] = set()
-            for idx in remaining:
-                text = esps[idx].findtext('ORIGINAL') or ''
-                _, high_in = tool._token_bounds(text)
-                row_in = high_in + 12
-                row_out = tool._output_token_estimate(text, upper=True)
-                if selected and (len(selected) >= limit_rows or used_in + row_in > capacity or used_out + row_out > eff_out):
-                    break
-                selected.append(idx)
-                used_in += row_in
-                used_out += row_out
-            selected_set = set(selected)
-            for idx in selected:
-                scene = scene_lookup.get(idx)
-                if scene is None:
+            for sc, rows in scene_groups:
+                sc_in = 0
+                sc_out = 0
+                for idx in rows:
+                    text = esps[idx].findtext('ORIGINAL') or ''
+                    _, high_in = tool._token_bounds(text)
+                    sc_in += high_in + 12
+                    sc_out += tool._output_token_estimate(text, upper=True)
+                fits_current = (
+                    len(selected) + len(rows) <= limit_rows
+                    and used_in + sc_in <= capacity
+                    and used_out + sc_out <= eff_out
+                )
+                if fits_current:
+                    selected.extend(rows)
+                    used_in += sc_in
+                    used_out += sc_out
                     continue
-                header_idx = scene['scene_idx']
+                if selected:
+                    # Defer this whole scene to the next batch (0 split!).
+                    break
+                # Single scene larger than one batch: take as many rows as fit (at least 1).
+                for idx in rows:
+                    text = esps[idx].findtext('ORIGINAL') or ''
+                    _, high_in = tool._token_bounds(text)
+                    row_in = high_in + 12
+                    row_out = tool._output_token_estimate(text, upper=True)
+                    if selected and (len(selected) >= limit_rows or used_in + row_in > capacity or used_out + row_out > eff_out):
+                        break
+                    selected.append(idx)
+                    used_in += row_in
+                    used_out += row_out
+                break
+
+            context_rows: list[dict[str, Any]] = []
+            selected_set = set(selected)
+            seen_headers: set[int] = set()
+            # If the first selected scene is a continuation of a split scene, attach up to 2 previous lines.
+            first_scene = scene_lookup.get(selected[0]) if selected else None
+            if first_scene is not None and selected[0] in first_scene['rows']:
+                first_pos = first_scene['rows'].index(selected[0])
+                h_idx = first_scene['scene_idx']
+                preceding = [
+                    i for i in first_scene['rows'][:first_pos]
+                    if i != h_idx and (esps[i].findtext('CHAMP') or '') == 'NAM1'
+                ][-2:]
+                for pidx in preceding:
+                    meta = tool._compact_meta(tool.strip_noisy_comm(esps[pidx].findtext('COMMENTAIRE') or ''))
+                    prev_entry: dict[str, Any] = {
+                        'role': 'previous_line',
+                        'edid': esps[h_idx].findtext('EDID') or '',
+                        'speaker': meta,
+                        'orig': esps[pidx].findtext('ORIGINAL') or '',
+                    }
+                    if pidx in merged:
+                        prev_entry['trad'] = merged[pidx]
+                    context_rows.append(prev_entry)
+            for idx in selected:
+                sc = scene_lookup.get(idx)
+                if sc is None:
+                    continue
+                header_idx = sc['scene_idx']
                 if header_idx not in selected_set and header_idx not in seen_headers:
                     seen_headers.add(header_idx)
                     orig_h = (esps[header_idx].findtext('ORIGINAL') or '').strip()
@@ -342,7 +470,7 @@ def _pack_next_batch(
                             'role': 'scene_header',
                             'edid': esps[header_idx].findtext('EDID') or '',
                             'orig': orig_h,
-                            'trad': esps[header_idx].findtext('TRADUIT') or '',
+                            'trad': merged.get(header_idx) or esps[header_idx].findtext('TRADUIT') or '',
                         })
             return selected, context_rows
         first_idx = remaining[0]
@@ -372,7 +500,7 @@ def _pack_next_batch(
                     'role': 'scene_header',
                     'grup': 'DIAL',
                     'orig': esps[header_idx].findtext('ORIGINAL') or '',
-                    'trad': esps[header_idx].findtext('TRADUIT') or '',
+                    'trad': merged.get(header_idx) or esps[header_idx].findtext('TRADUIT') or '',
                 })
             # Up to 2 preceding INFO.NAM1 lines in the same scene
             preceding = [
@@ -381,11 +509,14 @@ def _pack_next_batch(
             ][-2:]
             for pidx in preceding:
                 meta = tool._compact_meta(tool.strip_noisy_comm(esps[pidx].findtext('COMMENTAIRE') or ''))
-                context_rows.append({
+                prev_entry = {
                     'role': 'previous_line',
                     'speaker': meta,
                     'orig': esps[pidx].findtext('ORIGINAL') or '',
-                })
+                }
+                if pidx in merged:
+                    prev_entry['trad'] = merged[pidx]
+                context_rows.append(prev_entry)
             return selected, context_rows
 
     # Flat stage packing (entity, script, quest, book, status_review, manual)
@@ -615,78 +746,127 @@ def cmd_next_task(tool, args) -> None:
         }, ensure_ascii=False, indent=2))
         return
 
-    context_tokens = int(getattr(args, 'context_tokens', 8192) or 8192)
-    max_rows = int(getattr(args, 'max_rows', 32) or 32)
-    pack_scenes = bool(getattr(args, 'pack_scenes', False))
+    q_settings = _resolve_queue_settings(tool, work_dir, args, next_unit['kind'])
+    context_tokens = q_settings['context_tokens']
+    max_rows = q_settings['max_rows']
+    pack_scenes = q_settings['pack_scenes']
+
     selected, base_context = _pack_next_batch(
-        tool, next_unit, remaining, esps, context_tokens=context_tokens, max_rows=max_rows, pack_scenes=pack_scenes
+        tool,
+        next_unit,
+        remaining,
+        esps,
+        context_tokens=context_tokens,
+        max_rows=max_rows,
+        pack_scenes=pack_scenes,
+        valid_merged=valid_merged,
     )
-    scene_context = _enrich_task_context(tool, work_dir, next_unit, selected, esps, valid_merged, base_context)
-    retry_feedback = state.get_retry_feedback(selected)
 
-    targets: dict[str, str] = {}
-    target_meta: dict[str, dict[str, Any]] = {}
-    key_map: dict[str, dict[str, Any]] = {}
-    haystack_parts: list[str] = []
-    feedback_by_key: dict[str, dict[str, Any]] = {}
-
-    for pos, idx in enumerate(selected, 1):
-        short_key = str(pos)
-        esp = esps[idx]
-        orig = esp.findtext('ORIGINAL') or ''
-        masked, markers = protect_text(orig)
-        targets[short_key] = masked
-        haystack_parts.append(orig)
-        comm = tool._compact_meta(tool.strip_noisy_comm(esp.findtext('COMMENTAIRE') or ''))
-        meta_entry: dict[str, Any] = {
-            'grup': esp.findtext('GRUP') or '',
-            'champ': esp.findtext('CHAMP') or '',
-            'edid': esp.findtext('EDID') or '',
-        }
-        if comm:
-            meta_entry['speaker'] = comm
-        if next_unit['kind'] == 'dialogue':
-            sctx = _adjacent_sctx(tool, esps, idx)
-            if sctx:
-                meta_entry['sctx'] = sctx
-        if next_unit['kind'] == 'status_review':
-            meta_entry['existing_translation'] = esp.findtext('TRADUIT') or ''
-        target_meta[short_key] = meta_entry
-        key_map[short_key] = {
-            'idx': idx,
-            'orig_sha256': _sha256_text(orig),
-            'markers': markers,
-            'chunk': next_unit['chunk'],
-            'output_rel': next_unit['output_rel'],
-        }
-        if idx in retry_feedback:
-            feedback_by_key[short_key] = retry_feedback[idx]
-
-    for crow in scene_context:
-        haystack_parts.append(crow.get('orig', ''))
-
+    cfg = tool._estimate_config(None)
+    cfg['context_tokens'] = context_tokens
+    eff_out = min(cfg['max_output_tokens'], (context_tokens * 1600) // 4096) if 4096 <= context_tokens < 8192 else cfg['max_output_tokens']
+    final_in_budget = max(512, context_tokens - eff_out - cfg['reserve_tokens'])
     db_arg = getattr(args, 'db', None)
     db_path = Path(db_arg).resolve() if db_arg else None
-    terms = _select_relevant_terms(tool, work_dir, '\n'.join(haystack_parts), db_path=db_path)
     task_counts = state.count_tasks()
     seq = task_counts['open'] + task_counts['partial'] + task_counts['closed'] + 1
     task_id = f"{next_unit['chunk']}_t{seq:04d}"
+
+    def _assemble_payload(sel: list[int], base_ctx: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        s_ctx = _enrich_task_context(tool, work_dir, next_unit, sel, esps, valid_merged, base_ctx)
+        r_fb = state.get_retry_feedback(sel)
+        t_map: dict[str, str] = {}
+        t_meta: dict[str, dict[str, Any]] = {}
+        k_map: dict[str, dict[str, Any]] = {}
+        h_parts: list[str] = []
+        fb_by_key: dict[str, dict[str, Any]] = {}
+        for pos, idx in enumerate(sel, 1):
+            sk = str(pos)
+            esp = esps[idx]
+            orig = esp.findtext('ORIGINAL') or ''
+            masked, markers = protect_text(orig)
+            t_map[sk] = masked
+            h_parts.append(orig)
+            comm = tool._compact_meta(tool.strip_noisy_comm(esp.findtext('COMMENTAIRE') or ''))
+            me: dict[str, Any] = {
+                'grup': esp.findtext('GRUP') or '',
+                'champ': esp.findtext('CHAMP') or '',
+                'edid': esp.findtext('EDID') or '',
+            }
+            if comm:
+                me['speaker'] = comm
+            if next_unit['kind'] == 'dialogue':
+                sctx = _adjacent_sctx(tool, esps, idx)
+                if sctx:
+                    me['sctx'] = sctx
+            if next_unit['kind'] == 'status_review':
+                me['existing_translation'] = esp.findtext('TRADUIT') or ''
+            t_meta[sk] = me
+            k_map[sk] = {
+                'idx': idx,
+                'orig_sha256': _sha256_text(orig),
+                'markers': markers,
+                'chunk': next_unit['chunk'],
+                'output_rel': next_unit['output_rel'],
+            }
+            if idx in r_fb:
+                fb_by_key[sk] = r_fb[idx]
+        for crow in s_ctx:
+            h_parts.append(crow.get('orig', ''))
+        t_terms = _select_relevant_terms(tool, work_dir, '\n'.join(h_parts), db_path=db_path)
+        pl: dict[str, Any] = {
+            'schema_version': 1,
+            'task_id': task_id,
+            'kind': next_unit['kind'],
+            'chunk': next_unit['chunk'],
+            'rules': BASE_1C_RULES + '\n' + KIND_RULES.get(next_unit['kind'], ''),
+            'terms': t_terms,
+            'context': s_ctx,
+            'target_meta': t_meta,
+            'targets': t_map,
+        }
+        if fb_by_key:
+            pl['repair_feedback'] = fb_by_key
+        return pl, k_map
+
+    # Final serialized JSON budget check: shrink batch if rendered payload exceeds token budget.
+    scene_lookup_for_shrink = (
+        _build_dialogue_scene_lookup(esps, set(unit['expected_indices']))
+        if next_unit['kind'] == 'dialogue' and pack_scenes
+        else {}
+    )
+    payload, key_map = _assemble_payload(selected, base_context)
+    while len(selected) > 1:
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        _, actual_in = tool._token_bounds(serialized)
+        actual_out = sum(tool._output_token_estimate(esps[i].findtext('ORIGINAL') or '', upper=True) for i in selected)
+        if actual_in <= final_in_budget and actual_out <= eff_out:
+            break
+        # Drop last whole scene when packing multiple scenes, otherwise shrink by ~25% (at least 1).
+        if scene_lookup_for_shrink:
+            last_sc = scene_lookup_for_shrink.get(selected[-1])
+            last_sc_id = last_sc['scene_idx'] if last_sc is not None else None
+            trimmed = [
+                i for i in selected
+                if (scene_lookup_for_shrink.get(i) or {}).get('scene_idx') != last_sc_id
+            ]
+            if trimmed:
+                selected = trimmed
+            else:
+                selected = selected[:max(1, (len(selected) * 3) // 4)]
+        else:
+            selected = selected[:max(1, (len(selected) * 3) // 4)]
+        # Filter base_context headers to only scenes still in selected
+        sel_edids = {esps[i].findtext('EDID') or '' for i in selected}
+        base_context = [
+            c for c in base_context
+            if c.get('role') != 'scene_header' or not c.get('edid') or c.get('edid') in sel_edids
+        ]
+        payload, key_map = _assemble_payload(selected, base_context)
+
+    targets = payload['targets']
     state.tasks_dir.mkdir(parents=True, exist_ok=True)
     task_file = state.tasks_dir / f'{task_id}.json'
-
-    payload: dict[str, Any] = {
-        'schema_version': 1,
-        'task_id': task_id,
-        'kind': next_unit['kind'],
-        'chunk': next_unit['chunk'],
-        'rules': BASE_1C_RULES + '\n' + KIND_RULES.get(next_unit['kind'], ''),
-        'terms': terms,
-        'context': scene_context,
-        'target_meta': target_meta,
-        'targets': targets,
-    }
-    if feedback_by_key:
-        payload['repair_feedback'] = feedback_by_key
 
     tool._write_json_atomic(task_file, payload)
     state.create_task(
