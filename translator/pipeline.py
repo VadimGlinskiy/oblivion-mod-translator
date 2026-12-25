@@ -447,6 +447,34 @@ def run_cloud_translation(
         req_seq = 0
         attempts_by_idx: dict[int, int] = {}
         review_logged: set[int] = set()
+        ent_rels = [
+            f'out/{name}.json'
+            for name, info in manifest.get('chunks', {}).items()
+            if info.get('type') == 'entity'
+        ]
+        quest_rels = [
+            f'out/{name}.json'
+            for name, info in manifest.get('chunks', {}).items()
+            if info.get('type') == 'quest'
+        ]
+
+        def log_cloud_review(idx: int, reason: str, candidate: str = '') -> None:
+            if idx in review_logged:
+                return
+            review_logged.add(idx)
+            esp = esps[idx]
+            orig = esp.findtext('ORIGINAL') or ''
+            _append_jsonl(review_path, {
+                'idx': idx,
+                'grup': esp.findtext('GRUP') or '',
+                'champ': esp.findtext('CHAMP') or '',
+                'edid': esp.findtext('EDID') or '',
+                'orig_sha256': _sha256_text(orig),
+                'original': orig,
+                'translation': candidate,
+                'status': 'review',
+                'reason': reason,
+            })
 
         for unit in units:
             output_rel = unit['output_rel']
@@ -456,10 +484,13 @@ def run_cloud_translation(
                 remaining = [i for i in expected_indices if i not in valid_merged and i not in review_logged]
                 if not remaining:
                     break
-                selected, scene_context = agent_queue._pack_next_batch(
+                selected, base_context = agent_queue._pack_next_batch(
                     tool, unit, remaining, esps,
                     context_tokens=ctx_tokens,
                     max_rows=max_rows_cfg,
+                )
+                scene_context = agent_queue._enrich_task_context(
+                    tool, work_dir, unit, selected, esps, valid_merged, base_context
                 )
                 targets, key_map, haystack_parts = {}, {}, []
                 for pos, idx in enumerate(selected, 1):
@@ -561,7 +592,7 @@ def run_cloud_translation(
                         attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
                         rejected[idx] = {**meta, 'translation': '', 'error': 'invalid_json'}
                         if attempts_by_idx[idx] > max_repair_attempts:
-                            review_logged.add(idx)
+                            log_cloud_review(idx, 'invalid_json')
                 else:
                     for sk, meta in key_map.items():
                         idx = meta['idx']
@@ -570,21 +601,23 @@ def run_cloud_translation(
                             attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
                             rejected[idx] = {**meta, 'translation': '', 'error': 'empty_translation'}
                             if attempts_by_idx[idx] > max_repair_attempts:
-                                review_logged.add(idx)
+                                log_cloud_review(idx, 'empty_translation')
                             continue
                         restored, m_errs = restore_text(val, meta['markers'])
                         if m_errs or restored is None:
+                            err_str = ','.join(m_errs)
                             attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
-                            rejected[idx] = {**meta, 'translation': val, 'error': ','.join(m_errs)}
+                            rejected[idx] = {**meta, 'translation': val, 'error': err_str}
                             if attempts_by_idx[idx] > max_repair_attempts:
-                                review_logged.add(idx)
+                                log_cloud_review(idx, err_str, val)
                             continue
                         rec_errs, rec_warns = tool._validate_record_translation(esps[idx], restored)
                         if rec_errs:
+                            err_str = ','.join(rec_errs)
                             attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
-                            rejected[idx] = {**meta, 'translation': restored, 'error': ','.join(rec_errs)}
+                            rejected[idx] = {**meta, 'translation': restored, 'error': err_str}
                             if attempts_by_idx[idx] > max_repair_attempts:
-                                review_logged.add(idx)
+                                log_cloud_review(idx, err_str, restored)
                             continue
                         accepted[idx] = {**meta, 'translation': restored, 'warnings': rec_warns}
 
@@ -599,6 +632,12 @@ def run_cloud_translation(
             validated_for_output = state.get_validated_records(output_rel)
             if expected_indices and all(i in validated_for_output for i in expected_indices):
                 tool._write_json_atomic(work_dir / Path(output_rel), {str(i): validated_for_output[i] for i in expected_indices})
+                if output_rel in ent_rels and all((work_dir / Path(rel)).is_file() for rel in ent_rels):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        tool.cmd_build_glossary(argparse.Namespace(work=str(work_dir)))
+                if output_rel in quest_rels and all((work_dir / Path(rel)).is_file() for rel in quest_rels):
+                    all_valid, _, _ = agent_queue._get_validated_map(tool, work_dir, esps, registry, state)
+                    build_plot_summary_python(work_dir, esps, all_valid)
 
         audit_report = None
         try:
@@ -782,10 +821,13 @@ def run_local_translation(
                 if not remaining:
                     break
 
-                selected, scene_context = agent_queue._pack_next_batch(
+                selected, base_context = agent_queue._pack_next_batch(
                     tool, unit, remaining, esps,
                     context_tokens=effective_ctx,
                     max_rows=cur_max_rows,
+                )
+                scene_context = agent_queue._enrich_task_context(
+                    tool, work_dir, unit, selected, esps, valid_merged, base_context
                 )
 
                 # Special case: single record whose masked text exceeds input_capacity -> split into parts (T08, T29)

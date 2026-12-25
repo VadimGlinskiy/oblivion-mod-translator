@@ -252,6 +252,68 @@ class AgentQueueTests(unittest.TestCase):
             self.assertEqual(task["terms"].get("Imperial City"), "Имперский город")
             self.assertNotIn("Anvil Harbor", task["terms"])
 
+    def test_next_task_enriches_quest_book_and_dialogue_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bdd_xml = root / "bdd.xml"
+            bdd_xml.write_text(
+                "<DocumentElement>"
+                "<BDD><GRUP>BOOK</GRUP><CHAMP>DESC</CHAMP><EDID>VanillaTome</EDID>"
+                "<ORIGINAL>A long enough vanilla book text used as 1C reference in tests.</ORIGINAL>"
+                "<TRADUIT>Достаточно длинный ванильный текст книги 1С.</TRADUIT></BDD>"
+                "</DocumentElement>",
+                encoding="utf-8",
+            )
+            db_path = root / "bdd.sqlite"
+            self.assertEqual(run_cli("index-bdd", "--bdd", str(bdd_xml), "--db", str(db_path)).returncode, 0)
+
+            mod_path = root / "rich.xml"
+            mod_path.write_bytes(make_xml([
+                {"grup": "QUST", "id": "Q1", "champ": "FULL", "edid": "MyQuest", "orig": "The Lost Key"},
+                {"grup": "QUST", "id": "Q1", "champ": "CNAM", "edid": "MyQuest", "orig": "Stage one: spoke to the guard.", "status": "50", "trad": "Этап 1: состоялся разговор со стражником."},
+                {"grup": "QUST", "id": "Q1", "champ": "CNAM", "edid": "MyQuest", "orig": "Stage two: search the cellar."},
+                {"grup": "BOOK", "id": "B1", "champ": "DESC", "edid": "VanillaTome", "orig": "A long enough vanilla book text used as 1C reference in tests, edited."},
+                {"grup": "DIAL", "id": "D1", "champ": "FULL", "edid": "TopicKey", "orig": "About the key", "status": "50", "trad": "О ключе"},
+                {"grup": "INFO", "id": "I1", "champ": "NAM1", "edid": "LineKey", "orig": "Here is the key.", "comm": "NPC : Guard | Sex : Male | Quest : MyQuest"},
+                {"grup": "INFO", "id": "I1", "champ": "SCTX", "edid": "LineKey", "orig": "SetStage MyQuest 30"},
+            ]))
+            work = root / "work"
+            self.assertEqual(
+                run_cli("prepare", str(mod_path), "--work", str(work), "--db", str(db_path), "--tm", str(root / "no-tm.sqlite")).returncode,
+                0,
+            )
+
+            # 1) Entity (quest title)
+            nt_ent = json.loads(run_cli("next-task", "--work", str(work), "--db", str(db_path)).stdout)
+            ans = root / "ans.json"
+            ans.write_text(json.dumps({"1": "Утраченный ключ"}, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt_ent["task_id"], "--response", str(ans)).returncode, 0)
+
+            # 2) Quest stage 2 -> context must include quest_title and previous_stages (stage 1)
+            nt_q = json.loads(run_cli("next-task", "--work", str(work), "--db", str(db_path)).stdout)
+            task_q = json.loads(Path(nt_q["task_file"]).read_text(encoding="utf-8"))
+            q_ctx = next(c for c in task_q["context"] if c["role"] == "quest_context")
+            self.assertEqual(q_ctx["quest_title"], "Утраченный ключ")
+            self.assertEqual(q_ctx["previous_stages"], ["Этап 1: состоялся разговор со стражником."])
+            ans.write_text(json.dumps({"1": "Этап 2: осмотреть погреб."}, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt_q["task_id"], "--response", str(ans)).returncode, 0)
+
+            # 3) Book -> context must include 1c_book_ref
+            nt_b = json.loads(run_cli("next-task", "--work", str(work), "--db", str(db_path)).stdout)
+            task_b = json.loads(Path(nt_b["task_file"]).read_text(encoding="utf-8"))
+            b_ctx = next(c for c in task_b["context"] if c["role"] == "1c_book_ref")
+            self.assertIn("ванильный текст книги 1С", b_ctx["ru_1c"])
+            ans.write_text(json.dumps({"1": "Достаточно длинный ванильный текст книги 1С с правкой."}, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt_b["task_id"], "--response", str(ans)).returncode, 0)
+
+            # 4) Dialogue -> context must include quest_plot_summary AND target_meta must include sctx
+            nt_d = json.loads(run_cli("next-task", "--work", str(work), "--db", str(db_path)).stdout)
+            task_d = json.loads(Path(nt_d["task_file"]).read_text(encoding="utf-8"))
+            plot_ctx = next(c for c in task_d["context"] if c["role"] == "quest_plot_summary")
+            self.assertEqual(plot_ctx["quest_edid"], "MyQuest")
+            self.assertIn("Этап 2: осмотреть погреб.", plot_ctx["stages"])
+            self.assertIn("SetStage MyQuest 30", task_d["target_meta"]["1"].get("sctx", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

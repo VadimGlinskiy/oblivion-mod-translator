@@ -191,6 +191,109 @@ def _get_validated_map(tool, work_dir: Path, esps: list, registry: dict, state: 
     return merged, invalid_by_file, output_error
 
 
+def _enrich_task_context(
+    tool,
+    work_dir: Path,
+    unit: dict[str, Any],
+    selected: list[int],
+    esps: list,
+    valid_merged: dict[int, str],
+    base_context: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach stage-specific read-only context without leaking unrelated scenes or future stages."""
+    ctx = list(base_context)
+    kind = unit['kind']
+
+    if kind == 'quest':
+        q_titles = {
+            (e.findtext('ID') or ''): (valid_merged.get(i) or e.findtext('TRADUIT') or e.findtext('ORIGINAL') or '')
+            for i, e in enumerate(esps)
+            if e.findtext('GRUP') == 'QUST' and e.findtext('CHAMP') == 'FULL'
+        }
+        seen_edids: set[str] = set()
+        for idx in selected:
+            esp = esps[idx]
+            edid = esp.findtext('EDID') or ''
+            if not edid or edid in seen_edids:
+                continue
+            seen_edids.add(edid)
+            title = q_titles.get(esp.findtext('ID') or '', '')
+            # Up to 2 preceding verified stages of this same quest (never future stages)
+            prev_stages = []
+            for p_idx in range(idx):
+                pe = esps[p_idx]
+                if pe.findtext('GRUP') == 'QUST' and pe.findtext('CHAMP') == 'CNAM' and (pe.findtext('EDID') or '') == edid:
+                    ru = valid_merged.get(p_idx) or (pe.findtext('TRADUIT') or '').strip()
+                    if ru:
+                        prev_stages.append(ru)
+            if title or prev_stages:
+                ctx.append({
+                    'role': 'quest_context',
+                    'edid': edid,
+                    'quest_title': title,
+                    'previous_stages': prev_stages[-2:],
+                })
+
+    elif kind == 'book':
+        refs_path = work_dir / 'chunks' / f"{unit['chunk']}_1c_refs.json"
+        if refs_path.is_file():
+            try:
+                refs = json.loads(refs_path.read_text(encoding='utf-8'))
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                refs = {}
+            if isinstance(refs, dict):
+                for pos, idx in enumerate(selected, 1):
+                    ref = refs.get(str(idx))
+                    if isinstance(ref, dict) and ref.get('ru'):
+                        ctx.append({
+                            'role': '1c_book_ref',
+                            'for_target': str(pos),
+                            'match': ref.get('match', ''),
+                            'edid': ref.get('edid', ''),
+                            'ru_1c': ref['ru'],
+                        })
+
+    elif kind == 'dialogue':
+        notes_path = work_dir / 'state' / 'plot_notes.json'
+        if notes_path.is_file():
+            try:
+                notes = json.loads(notes_path.read_text(encoding='utf-8'))
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                notes = {}
+            quests_map = notes.get('quests') if isinstance(notes, dict) else None
+            if isinstance(quests_map, dict) and quests_map:
+                # Match only quests referenced in COMMENTAIRE of the selected lines
+                mentioned = set()
+                for idx in selected:
+                    comm = tool.strip_noisy_comm(esps[idx].findtext('COMMENTAIRE') or '')
+                    mq = re.search(r'Quest\s*:\s*([^|]+)', comm)
+                    if mq:
+                        q_raw = tool._short_quest(mq.group(1)).lower()
+                        for q_edid, stages in quests_map.items():
+                            q_title = (stages[0].get('title') or '').lower() if stages else ''
+                            if q_edid.lower() in q_raw or (q_title and q_title in q_raw):
+                                mentioned.add(q_edid)
+                for q_edid in sorted(mentioned):
+                    stages = quests_map[q_edid]
+                    ctx.append({
+                        'role': 'quest_plot_summary',
+                        'quest_edid': q_edid,
+                        'quest_title': stages[0].get('title', '') if stages else '',
+                        'stages': [st.get('text', '') for st in stages[:5]],
+                    })
+
+    return ctx
+
+
+def _adjacent_sctx(tool, esps: list, idx: int) -> str:
+    """Return compact meaningful SCTX immediately following an INFO.NAM1 record, if any."""
+    if idx + 1 < len(esps):
+        nxt = esps[idx + 1]
+        if nxt.findtext('GRUP') == 'INFO' and nxt.findtext('CHAMP') == 'SCTX':
+            return tool._meaningful_sctx(nxt.findtext('ORIGINAL') or '')
+    return ''
+
+
 def _pack_next_batch(
     tool,
     unit: dict[str, Any],
@@ -481,9 +584,10 @@ def cmd_next_task(tool, args) -> None:
 
     context_tokens = int(getattr(args, 'context_tokens', 8192) or 8192)
     max_rows = int(getattr(args, 'max_rows', 32) or 32)
-    selected, scene_context = _pack_next_batch(
+    selected, base_context = _pack_next_batch(
         tool, next_unit, remaining, esps, context_tokens=context_tokens, max_rows=max_rows
     )
+    scene_context = _enrich_task_context(tool, work_dir, next_unit, selected, esps, valid_merged, base_context)
     retry_feedback = state.get_retry_feedback(selected)
 
     targets: dict[str, str] = {}
@@ -507,6 +611,10 @@ def cmd_next_task(tool, args) -> None:
         }
         if comm:
             meta_entry['speaker'] = comm
+        if next_unit['kind'] == 'dialogue':
+            sctx = _adjacent_sctx(tool, esps, idx)
+            if sctx:
+                meta_entry['sctx'] = sctx
         if next_unit['kind'] == 'status_review':
             meta_entry['existing_translation'] = esp.findtext('TRADUIT') or ''
         target_meta[short_key] = meta_entry
