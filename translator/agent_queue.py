@@ -613,11 +613,16 @@ def build_progress_snapshot(
     ]
     open_task = state.get_open_task()
 
+    reconciled = reconcile_completed_outputs(tool, work_dir, manifest, registry, esps, state)
+    output_conflicts = reconciled['conflicts']
+
     blocked_reasons = []
     if output_error:
         blocked_reasons.append(output_error)
     if review_error:
         blocked_reasons.append(review_error)
+    for conf in output_conflicts:
+        blocked_reasons.append(f"output_conflict:{conf['output_rel']}")
     blocked_count = len(blocked_reasons) + sum(len(v) for v in invalid_by_file.values())
     review_count = len(pending_reviews)
     pending_count = len(pending_required)
@@ -625,8 +630,10 @@ def build_progress_snapshot(
 
     if blocked_count > 0:
         stage = 'blocked'
-        stop_reason = blocked_reasons[0] if blocked_reasons else 'invalid_records_in_outputs'
-        next_action = {'action': 'fix-work', 'work': str(work_dir)}
+        stop_reason = 'output_conflict' if output_conflicts else (blocked_reasons[0] if blocked_reasons else 'invalid_records_in_outputs')
+        next_action = {'action': 'resolve-conflict' if output_conflicts else 'fix-work', 'work': str(work_dir)}
+        if output_conflicts:
+            next_action['conflicts'] = output_conflicts
     elif review_count > 0 and pending_count == 0:
         stage = 'review'
         stop_reason = 'mandatory_review_pending'
@@ -1199,11 +1206,12 @@ def _ensure_derived_outputs(
     esps: list,
     state: ProjectState,
     output_rel: str,
-) -> bool:
-    """Publish out/<file>.json and rebuild glossary/plot_notes if all required records are validated."""
+) -> tuple[bool, dict[str, Any] | None]:
+    """Publish out/<file>.json from SQLite if missing; skip identical; on divergence keep manual out/ edit and save DB copy outside out/."""
     expected_indices = list(registry['outputs'][output_rel]['expected_indices'])
     validated_for_output = state.get_validated_records(output_rel)
     published = False
+    conflict: dict[str, Any] | None = None
     if expected_indices and all(idx in validated_for_output for idx in expected_indices):
         out_path = work_dir / Path(output_rel)
         out_payload = {str(idx): validated_for_output[idx] for idx in expected_indices}
@@ -1213,37 +1221,96 @@ def _ensure_derived_outputs(
                 existing = json.loads(out_path.read_text(encoding='utf-8'))
                 if existing == out_payload:
                     need_write = False
+                else:
+                    # P0.2: Divergence between manual out/<file>.json and SQLite!
+                    # Keep manual edit in out/ untouched, save DB version outside out/, and report conflict.
+                    need_write = False
+                    conflicts_dir = work_dir / 'state' / 'conflicts'
+                    conflicts_dir.mkdir(parents=True, exist_ok=True)
+                    db_copy = conflicts_dir / f'{Path(output_rel).stem}.db.json'
+                    tool._write_json_atomic(db_copy, out_payload)
+                    conflict = {
+                        'output_rel': output_rel,
+                        'out_file': str(out_path),
+                        'db_copy': str(db_copy),
+                        'reason': 'manual_edit_diverges_from_sqlite',
+                    }
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-                need_write = True
+                # Corrupt/unparseable file on disk -> also treat as conflict without overwriting manual file
+                need_write = False
+                conflicts_dir = work_dir / 'state' / 'conflicts'
+                conflicts_dir.mkdir(parents=True, exist_ok=True)
+                db_copy = conflicts_dir / f'{Path(output_rel).stem}.db.json'
+                tool._write_json_atomic(db_copy, out_payload)
+                conflict = {
+                    'output_rel': output_rel,
+                    'out_file': str(out_path),
+                    'db_copy': str(db_copy),
+                    'reason': 'unreadable_out_file_diverges_from_sqlite',
+                }
         if need_write:
             tool._write_json_atomic(out_path, out_payload)
-        published = True
+        published = conflict is None
 
-        # Rebuild glossary.json once all entity chunks are published.
-        ent_rels = [
-            f'out/{name}.json'
-            for name, info in manifest.get('chunks', {}).items()
-            if info.get('type') == 'entity'
-        ]
-        if output_rel in ent_rels and all((work_dir / Path(rel)).is_file() for rel in ent_rels):
-            if need_write or not (work_dir / 'glossary.json').is_file():
-                import argparse, contextlib, io
-                with contextlib.redirect_stdout(io.StringIO()):
-                    tool.cmd_build_glossary(argparse.Namespace(work=str(work_dir)))
+        if conflict is None:
+            # Rebuild glossary.json once all entity chunks are published.
+            ent_rels = [
+                f'out/{name}.json'
+                for name, info in manifest.get('chunks', {}).items()
+                if info.get('type') == 'entity'
+            ]
+            if output_rel in ent_rels and all((work_dir / Path(rel)).is_file() for rel in ent_rels):
+                if need_write or not (work_dir / 'glossary.json').is_file():
+                    import argparse, contextlib, io
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        tool.cmd_build_glossary(argparse.Namespace(work=str(work_dir)))
 
-        # Rebuild plot_notes.json once all quest chunks are published.
-        quest_rels = [
-            f'out/{name}.json'
-            for name, info in manifest.get('chunks', {}).items()
-            if info.get('type') == 'quest'
-        ]
-        if output_rel in quest_rels and all((work_dir / Path(rel)).is_file() for rel in quest_rels):
-            if need_write or not (work_dir / 'state' / 'plot_notes.json').is_file():
-                from translator import pipeline
-                all_valid, _, _ = _get_validated_map(tool, work_dir, esps, registry, state)
-                pipeline.build_plot_summary_python(work_dir, esps, all_valid)
+            # Rebuild plot_notes.json once all quest chunks are published.
+            quest_rels = [
+                f'out/{name}.json'
+                for name, info in manifest.get('chunks', {}).items()
+                if info.get('type') == 'quest'
+            ]
+            if output_rel in quest_rels and all((work_dir / Path(rel)).is_file() for rel in quest_rels):
+                if need_write or not (work_dir / 'state' / 'plot_notes.json').is_file():
+                    from translator import pipeline
+                    all_valid, _, _ = _get_validated_map(tool, work_dir, esps, registry, state)
+                    pipeline.build_plot_summary_python(work_dir, esps, all_valid)
 
-    return published
+    return published, conflict
+
+
+def reconcile_completed_outputs(
+    tool,
+    work_dir: Path,
+    manifest: dict[str, Any],
+    registry: dict[str, Any],
+    esps: list,
+    state: ProjectState,
+) -> dict[str, Any]:
+    """Recover missing completed out/*.json files from SQLite; skip matching; flag conflicts without overwriting."""
+    recovered: list[str] = []
+    conflicts: list[dict[str, Any]] = []
+    if not state.db_path.is_file():
+        return {'recovered': recovered, 'conflicts': conflicts}
+    for output_rel in sorted(registry.get('outputs', {})):
+        out_path = work_dir / Path(output_rel)
+        existed_before = out_path.is_file()
+        published, conflict = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
+        if conflict is not None:
+            conflicts.append(conflict)
+        elif published and not existed_before:
+            recovered.append(output_rel)
+    conflicts_file = work_dir / 'state' / 'conflicts' / 'conflicts.json'
+    if conflicts:
+        conflicts_file.parent.mkdir(parents=True, exist_ok=True)
+        tool._write_json_atomic(conflicts_file, {'conflicts': conflicts})
+    elif conflicts_file.is_file():
+        try:
+            conflicts_file.unlink()
+        except OSError:
+            pass
+    return {'recovered': recovered, 'conflicts': conflicts}
 
 
 def _extract_response_translations(tool, raw_response: Any, expected_task_id: str) -> dict[str, Any]:
@@ -1363,9 +1430,9 @@ def cmd_submit_task(tool, args) -> None:
     output_rel = task['output_rel']
     if task['status'] == 'closed':
         if task['response_sha256'] == canonical_sha:
-            published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
+            published, conflict = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
             snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
-            _emit_submit_result({
+            res_closed: dict[str, Any] = {
                 'schema_version': 1,
                 'task_id': args.task_id,
                 'status': 'already_closed',
@@ -1374,7 +1441,10 @@ def cmd_submit_task(tool, args) -> None:
                 'rejected': 0,
                 'output_published': published,
                 'next_action': snapshot['next_action'],
-            })
+            }
+            if conflict is not None:
+                res_closed['conflict'] = conflict
+            _emit_submit_result(res_closed)
             return
         tool._modern_fail(
             3,
@@ -1382,9 +1452,9 @@ def cmd_submit_task(tool, args) -> None:
             'explicit review edit is required to change accepted translations.',
         )
     if task['status'] == 'partial' and task['response_sha256'] == canonical_sha:
-        published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
+        published, conflict = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
         snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
-        _emit_submit_result({
+        res_partial: dict[str, Any] = {
             'schema_version': 1,
             'task_id': args.task_id,
             'status': 'already_partial',
@@ -1392,7 +1462,10 @@ def cmd_submit_task(tool, args) -> None:
             'rejected': 0,
             'output_published': published,
             'next_action': snapshot['next_action'],
-        })
+        }
+        if conflict is not None:
+            res_partial['conflict'] = conflict
+        _emit_submit_result(res_partial)
         return
     if task['status'] != 'open':
         tool._modern_fail(
@@ -1580,7 +1653,7 @@ def cmd_submit_task(tool, args) -> None:
         response_sha256=canonical_sha,
     )
 
-    published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
+    published, conflict = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
 
     snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
     result: dict[str, Any] = {
@@ -1593,6 +1666,8 @@ def cmd_submit_task(tool, args) -> None:
         'output_published': published,
         'next_action': snapshot['next_action'],
     }
+    if conflict is not None:
+        result['conflict'] = conflict
     if book_part_progress is not None:
         result['book_part_progress'] = book_part_progress
     if normalized_count:
