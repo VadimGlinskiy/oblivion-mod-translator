@@ -432,3 +432,104 @@ def apply_approved_templates(
         'conflicts': conflicts,
         'rejected_rules': rejected_rules,
     }
+
+
+# ============================================================================
+# P3.5: Local response cache with full version key & re-validation (FR-05, T18)
+# ============================================================================
+def compute_response_cache_key(
+    *,
+    targets: dict[str, str],
+    context: list[dict[str, Any]],
+    terms: dict[str, str],
+    model: str,
+    model_version: str,
+    generation_params: dict[str, Any],
+    transport_format: str,
+    target_language: str,
+    rules_version: str,
+    project_id: str,
+) -> str:
+    """Compute a full deterministic SHA-256 key for local response caching (FR-05, P3.5)."""
+    canonical = json.dumps(
+        {
+            'project_id': project_id,
+            'model': model,
+            'model_version': model_version,
+            'generation_params': generation_params,
+            'transport_format': transport_format,
+            'target_language': target_language,
+            'rules_version': rules_version,
+            'terms': terms,
+            'context': context,
+            'targets': targets,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(',', ':'),
+    ).encode('utf-8')
+    return hashlib.sha256(canonical).hexdigest()
+
+
+class ResponseCache:
+    """Project-scoped SQLite response cache that re-validates every hit before returning (FR-05, P3.5)."""
+
+    def __init__(self, work_dir: Path):
+        self.db_path = work_dir.resolve() / 'state' / 'project.sqlite'
+        self._init_table()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA journal_mode=WAL')
+        return conn
+
+    def _init_table(self) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    '''
+                    CREATE TABLE IF NOT EXISTS response_cache (
+                        cache_key TEXT PRIMARY KEY,
+                        response_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    '''
+                )
+        finally:
+            conn.close()
+
+    def put(self, cache_key: str, response_map: dict[str, str]) -> None:
+        conn = self._connect()
+        try:
+            with conn:
+                conn.execute(
+                    'INSERT OR REPLACE INTO response_cache (cache_key, response_json, created_at) VALUES (?, ?, ?)',
+                    (cache_key, json.dumps(response_map, ensure_ascii=False, sort_keys=True), _now_utc()),
+                )
+        finally:
+            conn.close()
+
+    def get_validated(self, cache_key: str, *, validator_fn) -> dict[str, str] | None:
+        """Return cached response ONLY if `validator_fn(response_map)` succeeds; otherwise return None."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                'SELECT response_json FROM response_cache WHERE cache_key = ?',
+                (cache_key,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        try:
+            parsed = json.loads(row['response_json'])
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        if not validator_fn(parsed):
+            return None
+        return parsed
