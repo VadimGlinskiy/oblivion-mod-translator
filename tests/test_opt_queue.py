@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from translator.transport import detect_transport_corruption, protect_text, restore_text
+
+
+def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(ROOT / "eet_tool.py"), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def make_xml(records: list[dict[str, str]]) -> str:
+    lines = ['<?xml version="1.0" standalone="yes"?>', "<DocumentElement>"]
+    for i, rec in enumerate(records):
+        lines.append("  <ESP>")
+        lines.append(f"    <ID>{rec.get('id', f'010000{i:02X}')}</ID>")
+        lines.append(f"    <GRUP>{rec['grup']}</GRUP>")
+        lines.append(f"    <CHAMP>{rec['champ']}</CHAMP>")
+        lines.append(f"    <EDID>{rec.get('edid', f'EDID{i}')}</EDID>")
+        lines.append(f"    <ORIGINAL>{rec['orig']}</ORIGINAL>")
+        lines.append(f"    <TRADUIT>{rec.get('trad', '')}</TRADUIT>")
+        lines.append(f"    <STATUS>{rec.get('status', '0')}</STATUS>")
+        if rec.get("comm"):
+            lines.append(f"    <COMMENTAIRE>{rec['comm']}</COMMENTAIRE>")
+        lines.append("  </ESP>")
+    lines.extend(["</DocumentElement>", ""])
+    return "\n".join(lines)
+
+
+class Opt01ReliabilityTests(unittest.TestCase):
+    def test_restore_text_rejects_unknown_markers_and_allows_literal_original(self) -> None:
+        restored, errors = restore_text("[[T9]]", [])
+        self.assertIsNone(restored)
+        self.assertEqual(errors, ["unknown_marker:[[T9]]"])
+
+        # Literal [[T0]] in original text gets non-colliding delimiter {{T0}}
+        orig = "Literal [[T0]] and <FONT>hello</FONT>"
+        masked, markers = protect_text(orig)
+        self.assertIn("{{T0}}", masked)
+        ok_text, ok_errors = restore_text(masked.replace("hello", "привет"), markers, original_text=orig)
+        self.assertEqual(ok_errors, [])
+        self.assertEqual(ok_text, "Literal [[T0]] and <FONT>привет</FONT>")
+
+        # Hallucinated extra marker alongside valid markers is rejected
+        bad_text, bad_errors = restore_text(masked + " [[P9]]", markers, original_text=orig)
+        self.assertIsNone(bad_text)
+        self.assertEqual(bad_errors, ["unknown_marker:[[P9]]"])
+
+    def test_detect_transport_corruption_catches_powershell_question_marks(self) -> None:
+        self.assertEqual(
+            detect_transport_corruption("Hello friend", "?????? ????"),
+            "transport_corruption_question_marks",
+        )
+        self.assertIsNone(detect_transport_corruption("What???", "Что???"))
+        self.assertIsNone(detect_transport_corruption("Who are you?", "Кто ты?"))
+
+    def test_submit_task_envelope_mismatch_corruption_warnings_and_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod_path = root / "opt01.xml"
+            work = root / "work"
+            mod_path.write_text(
+                make_xml([
+                    {"grup": "DIAL", "champ": "FULL", "edid": "TopicA", "orig": "Greeting", "status": "50", "trad": "Приветствие"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Line1", "orig": "Hello friend.", "comm": "NPC : Bob | Sex : Male"},
+                    {"grup": "INFO", "champ": "NAM1", "edid": "Line2", "orig": "Good day to you.", "comm": "NPC : Bob | Sex : Male"},
+                ]),
+                encoding="utf-8-sig",
+            )
+
+            prep = run_cli("prepare", str(mod_path), "--work", str(work))
+            self.assertEqual(prep.returncode, 0, prep.stderr)
+
+            nt = json.loads(run_cli("next-task", "--work", str(work)).stdout)
+            tid = nt["task_id"]
+
+            # 1) Mismatched task_id inside response envelope must fail with exit code 3
+            bad_env = root / "bad_env.json"
+            bad_env.write_text(
+                json.dumps({"task_id": "wrong_task_id", "translations": {"1": "Привет.", "2": "Добрый день."}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            r_bad = run_cli("submit-task", "--work", str(work), "--task-id", tid, "--response", str(bad_env))
+            self.assertEqual(r_bad.returncode, 3)
+            self.assertIn("TASK MISMATCH", r_bad.stderr)
+
+            # 2) Partial submit: key 1 has ?????? corruption (rejected), key 2 has "вы" warning (accepted)
+            part_ans = root / "part_ans.json"
+            part_ans.write_text(
+                json.dumps({"task_id": tid, "translations": {"1": "??????", "2": "Добрый день вам."}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            sub_part = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", tid, "--response", str(part_ans)).stdout)
+            self.assertEqual(sub_part["status"], "partial")
+            self.assertEqual(sub_part["accepted"], 1)
+            self.assertEqual(sub_part["rejected"], 1)
+            self.assertIn("transport_corruption_question_marks", sub_part["rejected_keys"]["1"])
+            self.assertIn("warnings", sub_part)
+            self.assertGreaterEqual(sub_part["warnings"].get("dialogue_vy", 0), 1)
+
+            # 3) Identical re-submit of partial task is idempotent (already_partial, exit 0)
+            sub_part_again = run_cli("submit-task", "--work", str(work), "--task-id", tid, "--response", str(part_ans))
+            self.assertEqual(sub_part_again.returncode, 0, sub_part_again.stderr)
+            self.assertEqual(json.loads(sub_part_again.stdout)["status"], "already_partial")
+
+            # 4) Retry remaining key 1 cleanly and close chunk
+            nt2 = json.loads(run_cli("next-task", "--work", str(work)).stdout)
+            tid2 = nt2["task_id"]
+            ok_ans = root / "ok_ans.json"
+            ok_ans.write_text(
+                json.dumps({"task_id": tid2, "translations": {"1": "Привет, друг."}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            sub_ok = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", tid2, "--response", str(ok_ans)).stdout)
+            self.assertEqual(sub_ok["status"], "closed")
+            self.assertTrue(sub_ok["output_published"])
+
+            # 5) Simulate crash before out/dial_01.json write: delete out/dial_01.json and re-submit same response
+            out_file = work / "out" / "dial_01.json"
+            self.assertTrue(out_file.is_file())
+            out_file.unlink()
+            self.assertFalse(out_file.is_file())
+            sub_recover = run_cli("submit-task", "--work", str(work), "--task-id", tid2, "--response", str(ok_ans))
+            self.assertEqual(sub_recover.returncode, 0, sub_recover.stderr)
+            self.assertEqual(json.loads(sub_recover.stdout)["status"], "already_closed")
+            self.assertTrue(out_file.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3395,6 +3395,7 @@ def main():
     next_task = sub.add_parser('next-task', help='issue the next compact file-based task for an agent')
     next_task.add_argument('--work', required=True)
     next_task.add_argument('--max-rows', type=int, default=32)
+    next_task.add_argument('--pack-scenes', action='store_true', help='pack consecutive small dialogue scenes into one batch up to --max-rows')
     next_task.add_argument('--context-tokens', type=int, default=8192)
     next_task.add_argument('--db', default=str(DEFAULT_DB))
 

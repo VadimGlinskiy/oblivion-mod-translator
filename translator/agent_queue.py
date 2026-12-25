@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from translator.state import ProjectState
-from translator.transport import loads_strict_json, protect_text, restore_text
+from translator.transport import detect_transport_corruption, loads_strict_json, protect_text, restore_text
 
 BASE_1C_RULES = (
     'Переведи на русский только строки в targets. Сохрани смысл, отрицания и числа.\n'
@@ -302,6 +302,7 @@ def _pack_next_batch(
     *,
     context_tokens: int,
     max_rows: int,
+    pack_scenes: bool = False,
 ) -> tuple[list[int], list[dict[str, Any]]]:
     """Select the next batch of target indices and read-only scene context within window budget."""
     cfg = tool._estimate_config(None)
@@ -312,6 +313,38 @@ def _pack_next_batch(
 
     if unit['kind'] == 'dialogue':
         scene_lookup = _build_dialogue_scene_lookup(esps, set(unit['expected_indices']))
+        if pack_scenes:
+            selected: list[int] = []
+            used_in = used_out = 0
+            context_rows: list[dict[str, Any]] = []
+            seen_headers: set[int] = set()
+            for idx in remaining:
+                text = esps[idx].findtext('ORIGINAL') or ''
+                _, high_in = tool._token_bounds(text)
+                row_in = high_in + 12
+                row_out = tool._output_token_estimate(text, upper=True)
+                if selected and (len(selected) >= limit_rows or used_in + row_in > capacity or used_out + row_out > eff_out):
+                    break
+                selected.append(idx)
+                used_in += row_in
+                used_out += row_out
+            selected_set = set(selected)
+            for idx in selected:
+                scene = scene_lookup.get(idx)
+                if scene is None:
+                    continue
+                header_idx = scene['scene_idx']
+                if header_idx not in selected_set and header_idx not in seen_headers:
+                    seen_headers.add(header_idx)
+                    orig_h = (esps[header_idx].findtext('ORIGINAL') or '').strip()
+                    if orig_h:
+                        context_rows.append({
+                            'role': 'scene_header',
+                            'edid': esps[header_idx].findtext('EDID') or '',
+                            'orig': orig_h,
+                            'trad': esps[header_idx].findtext('TRADUIT') or '',
+                        })
+            return selected, context_rows
         first_idx = remaining[0]
         scene = scene_lookup.get(first_idx)
         if scene is not None:
@@ -584,8 +617,9 @@ def cmd_next_task(tool, args) -> None:
 
     context_tokens = int(getattr(args, 'context_tokens', 8192) or 8192)
     max_rows = int(getattr(args, 'max_rows', 32) or 32)
+    pack_scenes = bool(getattr(args, 'pack_scenes', False))
     selected, base_context = _pack_next_batch(
-        tool, next_unit, remaining, esps, context_tokens=context_tokens, max_rows=max_rows
+        tool, next_unit, remaining, esps, context_tokens=context_tokens, max_rows=max_rows, pack_scenes=pack_scenes
     )
     scene_context = _enrich_task_context(tool, work_dir, next_unit, selected, esps, valid_merged, base_context)
     retry_feedback = state.get_retry_feedback(selected)
@@ -680,6 +714,93 @@ def cmd_next_task(tool, args) -> None:
     }, ensure_ascii=False, indent=2))
 
 
+def _ensure_derived_outputs(
+    tool,
+    work_dir: Path,
+    manifest: dict[str, Any],
+    registry: dict[str, Any],
+    esps: list,
+    state: ProjectState,
+    output_rel: str,
+) -> bool:
+    """Publish out/<file>.json and rebuild glossary/plot_notes if all required records are validated."""
+    expected_indices = list(registry['outputs'][output_rel]['expected_indices'])
+    validated_for_output = state.get_validated_records(output_rel)
+    published = False
+    if expected_indices and all(idx in validated_for_output for idx in expected_indices):
+        out_path = work_dir / Path(output_rel)
+        out_payload = {str(idx): validated_for_output[idx] for idx in expected_indices}
+        need_write = True
+        if out_path.is_file():
+            try:
+                existing = json.loads(out_path.read_text(encoding='utf-8'))
+                if existing == out_payload:
+                    need_write = False
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                need_write = True
+        if need_write:
+            tool._write_json_atomic(out_path, out_payload)
+        published = True
+
+        # Rebuild glossary.json once all entity chunks are published.
+        ent_rels = [
+            f'out/{name}.json'
+            for name, info in manifest.get('chunks', {}).items()
+            if info.get('type') == 'entity'
+        ]
+        if output_rel in ent_rels and all((work_dir / Path(rel)).is_file() for rel in ent_rels):
+            if need_write or not (work_dir / 'glossary.json').is_file():
+                import argparse, contextlib, io
+                with contextlib.redirect_stdout(io.StringIO()):
+                    tool.cmd_build_glossary(argparse.Namespace(work=str(work_dir)))
+
+        # Rebuild plot_notes.json once all quest chunks are published.
+        quest_rels = [
+            f'out/{name}.json'
+            for name, info in manifest.get('chunks', {}).items()
+            if info.get('type') == 'quest'
+        ]
+        if output_rel in quest_rels and all((work_dir / Path(rel)).is_file() for rel in quest_rels):
+            if need_write or not (work_dir / 'state' / 'plot_notes.json').is_file():
+                from translator import pipeline
+                all_valid, _, _ = _get_validated_map(tool, work_dir, esps, registry, state)
+                pipeline.build_plot_summary_python(work_dir, esps, all_valid)
+
+    return published
+
+
+def _extract_response_translations(tool, raw_response: Any, expected_task_id: str) -> dict[str, Any]:
+    """Support both flat {"1": "..."} and envelope {"task_id": "...", "translations": {"1": "..."}}."""
+    if not isinstance(raw_response, dict):
+        tool._modern_fail(3, 'INVALID RESPONSE: response must be a JSON object mapping target keys to strings')
+    if 'translations' in raw_response and isinstance(raw_response.get('translations'), dict):
+        declared_id = raw_response.get('task_id') or raw_response.get('task')
+        if declared_id is not None and str(declared_id) != expected_task_id:
+            tool._modern_fail(
+                3,
+                f'TASK MISMATCH: response declares task_id {declared_id!r}, expected {expected_task_id!r}',
+            )
+        extra_env = set(raw_response.keys()) - {'task_id', 'task', 'translations'}
+        if extra_env:
+            tool._modern_fail(3, f'INVALID RESPONSE: unexpected envelope key(s): {", ".join(sorted(extra_env))}')
+        return raw_response['translations']
+    # Flat format: check if caller accidentally included mismatched task_id metadata
+    if 'task_id' in raw_response and str(raw_response['task_id']) != expected_task_id:
+        tool._modern_fail(
+            3,
+            f'TASK MISMATCH: response declares task_id {raw_response["task_id"]!r}, expected {expected_task_id!r}',
+        )
+    return raw_response
+
+
+def _summarize_warnings(warnings_list: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for w in warnings_list:
+        key = w.split(':', 1)[0] if ':' in w else w
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
 def cmd_submit_task(tool, args) -> None:
     work_dir = Path(args.work).resolve()
     response_path = Path(args.response).resolve()
@@ -698,19 +819,20 @@ def cmd_submit_task(tool, args) -> None:
         tool._modern_fail(6, f'INCOMPATIBLE WORK: task {args.task_id!r} belongs to a different source fingerprint')
 
     try:
-        raw_response = loads_strict_json(response_path.read_text(encoding='utf-8'), str(response_path))
+        raw_obj = loads_strict_json(response_path.read_text(encoding='utf-8-sig'), str(response_path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as ex:
         tool._modern_fail(3, f'INVALID RESPONSE: {ex}')
-    if not isinstance(raw_response, dict):
-        tool._modern_fail(3, 'INVALID RESPONSE: response must be a JSON object mapping target keys to strings')
+    raw_response = _extract_response_translations(tool, raw_obj, args.task_id)
 
     canonical_sha = hashlib.sha256(
         json.dumps(raw_response, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
     ).hexdigest()
 
     key_map: dict[str, dict[str, Any]] = json.loads(task['key_map_json'])
+    output_rel = task['output_rel']
     if task['status'] == 'closed':
         if task['response_sha256'] == canonical_sha:
+            published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
             snapshot = build_progress_snapshot(tool, work_dir)
             print(json.dumps({
                 'schema_version': 1,
@@ -719,6 +841,7 @@ def cmd_submit_task(tool, args) -> None:
                 'accepted': 0,
                 'already_accepted': len(key_map),
                 'rejected': 0,
+                'output_published': published,
                 'next_action': snapshot['next_action'],
             }, ensure_ascii=False, indent=2))
             return
@@ -727,6 +850,19 @@ def cmd_submit_task(tool, args) -> None:
             f'STALE RESPONSE: task {args.task_id!r} is already closed with a different response; '
             'explicit review edit is required to change accepted translations.',
         )
+    if task['status'] == 'partial' and task['response_sha256'] == canonical_sha:
+        published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
+        snapshot = build_progress_snapshot(tool, work_dir)
+        print(json.dumps({
+            'schema_version': 1,
+            'task_id': args.task_id,
+            'status': 'already_partial',
+            'accepted': 0,
+            'rejected': 0,
+            'output_published': published,
+            'next_action': snapshot['next_action'],
+        }, ensure_ascii=False, indent=2))
+        return
     if task['status'] != 'open':
         tool._modern_fail(
             3,
@@ -740,6 +876,7 @@ def cmd_submit_task(tool, args) -> None:
     accepted: dict[int, dict[str, Any]] = {}
     rejected: dict[int, dict[str, Any]] = {}
     rejected_details: dict[str, list[str]] = {}
+    all_warnings: list[str] = []
 
     for short_key, value in raw_response.items():
         meta = key_map[short_key]
@@ -758,7 +895,7 @@ def cmd_submit_task(tool, args) -> None:
             rejected_details[short_key] = ['empty_or_non_string_translation']
             continue
 
-        restored, marker_errors = restore_text(value, meta['markers'])
+        restored, marker_errors = restore_text(value, meta['markers'], original_text=orig_now)
         if marker_errors or restored is None:
             rejected[idx] = {
                 'chunk': meta['chunk'],
@@ -768,6 +905,18 @@ def cmd_submit_task(tool, args) -> None:
                 'error': ','.join(marker_errors),
             }
             rejected_details[short_key] = marker_errors
+            continue
+
+        corruption = detect_transport_corruption(orig_now, restored)
+        if corruption:
+            rejected[idx] = {
+                'chunk': meta['chunk'],
+                'output_rel': meta['output_rel'],
+                'orig_sha256': meta['orig_sha256'],
+                'translation': restored,
+                'error': corruption,
+            }
+            rejected_details[short_key] = [corruption]
             continue
 
         rec_errors, rec_warnings = tool._validate_record_translation(esps[idx], restored)
@@ -789,6 +938,7 @@ def cmd_submit_task(tool, args) -> None:
             'translation': restored,
             'warnings': rec_warnings,
         }
+        all_warnings.extend(rec_warnings)
 
     missing_keys = [k for k in key_map if k not in raw_response]
     close_task = (len(accepted) == len(key_map)) and not rejected and not missing_keys
@@ -800,38 +950,10 @@ def cmd_submit_task(tool, args) -> None:
         response_sha256=canonical_sha,
     )
 
-    # Publish out/<file>.json atomically once all expected indices for this output are validated.
-    output_rel = task['output_rel']
-    expected_indices = list(registry['outputs'][output_rel]['expected_indices'])
-    validated_for_output = state.get_validated_records(output_rel)
-    published = False
-    if expected_indices and all(idx in validated_for_output for idx in expected_indices):
-        out_payload = {str(idx): validated_for_output[idx] for idx in expected_indices}
-        tool._write_json_atomic(work_dir / Path(output_rel), out_payload)
-        published = True
-
-        # If all entity chunks are now published and glossary.json is absent, build glossary automatically.
-        ent_rels = [
-            f'out/{name}.json'
-            for name, info in manifest.get('chunks', {}).items()
-            if info.get('type') == 'entity'
-        ]
-        if output_rel in ent_rels and all((work_dir / Path(rel)).is_file() for rel in ent_rels):
-            import argparse, contextlib, io
-            with contextlib.redirect_stdout(io.StringIO()):
-                tool.cmd_build_glossary(argparse.Namespace(work=str(work_dir)))
-        quest_rels = [
-            f'out/{name}.json'
-            for name, info in manifest.get('chunks', {}).items()
-            if info.get('type') == 'quest'
-        ]
-        if output_rel in quest_rels and all((work_dir / Path(rel)).is_file() for rel in quest_rels):
-            from translator import pipeline
-            all_valid, _, _ = _get_validated_map(tool, work_dir, esps, registry, state)
-            pipeline.build_plot_summary_python(work_dir, esps, all_valid)
+    published = _ensure_derived_outputs(tool, work_dir, manifest, registry, esps, state, output_rel)
 
     snapshot = build_progress_snapshot(tool, work_dir)
-    result = {
+    result: dict[str, Any] = {
         'schema_version': 1,
         'task_id': args.task_id,
         'status': 'closed' if close_task else 'partial',
@@ -841,6 +963,8 @@ def cmd_submit_task(tool, args) -> None:
         'output_published': published,
         'next_action': snapshot['next_action'],
     }
+    if all_warnings:
+        result['warnings'] = _summarize_warnings(all_warnings)
     if rejected_details:
         result['rejected_keys'] = rejected_details
     print(json.dumps(result, ensure_ascii=False, indent=2))

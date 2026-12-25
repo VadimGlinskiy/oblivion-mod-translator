@@ -59,11 +59,65 @@ def protect_text(text: str) -> tuple[str, list[dict[str, str]]]:
     return masked, markers
 
 
-def restore_text(translated: str, markers: list[dict[str, str]]) -> tuple[str | None, list[str]]:
-    """Validate marker presence, count, and order, then restore original constructs.
+_ANY_MARKER_RE = re.compile(
+    r'(?:\[\[|\{\{|<<|\[@|\[#)[TP]\d+(?:\]\]|\}\}|>>|@\]|#\])'
+    r'|\[\[M\d+:[TP]\d+:M\d+\]\]'
+)
+
+
+def detect_transport_corruption(original: str, translated: str) -> str | None:
+    """Detect shell/encoding transport mangling such as PowerShell us-ascii turning Cyrillic into '????'."""
+    s = translated.strip()
+    if not s:
+        return None
+    if '???' in s and '???' not in (original or ''):
+        return 'transport_corruption_question_marks'
+    non_ws = [ch for ch in s if not ch.isspace()]
+    if len(non_ws) >= 4:
+        q_ratio = non_ws.count('?') / len(non_ws)
+        orig_non_ws = [ch for ch in (original or '') if not ch.isspace()]
+        orig_q_ratio = (orig_non_ws.count('?') / len(orig_non_ws)) if orig_non_ws else 0.0
+        if q_ratio >= 0.5 and orig_q_ratio < 0.25:
+            return 'transport_corruption_question_marks'
+    return None
+
+
+def _same_delimiter_family(token: str, chosen_sample: str) -> bool:
+    for left, right in (('[[', ']]'), ('{{', '}}'), ('<<', '>>'), ('[@', '@]'), ('[#', '#]')):
+        if chosen_sample.startswith(left) and chosen_sample.endswith(right):
+            return token.startswith(left) and token.endswith(right)
+    return token.startswith('[[M') and token.endswith(']]')
+
+
+def restore_text(
+    translated: str,
+    markers: list[dict[str, str]],
+    original_text: str | None = None,
+) -> tuple[str | None, list[str]]:
+    """Validate marker presence, count, order, and absence of hallucinated markers, then restore.
 
     Returns `(restored_text, errors)`. When `errors` is non-empty, `restored_text` is None.
     """
+    expected_tokens = {item['token'] for item in markers}
+    # Reject unknown/hallucinated marker tokens not present in expected_tokens or literal original_text
+    found_any = _ANY_MARKER_RE.findall(translated)
+    if found_any:
+        from collections import Counter
+        found_counts = Counter(found_any)
+        orig_counts = Counter(_ANY_MARKER_RE.findall(original_text)) if original_text is not None else Counter()
+        chosen_sample = markers[0]['token'] if markers else ''
+        unknown_errors: list[str] = []
+        for tok, cnt in found_counts.items():
+            if tok in expected_tokens:
+                continue
+            if original_text is not None:
+                if cnt > orig_counts.get(tok, 0):
+                    unknown_errors.append(f'unknown_marker:{tok}')
+            elif not chosen_sample or _same_delimiter_family(tok, chosen_sample):
+                unknown_errors.append(f'unknown_marker:{tok}')
+        if unknown_errors:
+            return None, sorted(unknown_errors)
+
     if not markers:
         return translated, []
 

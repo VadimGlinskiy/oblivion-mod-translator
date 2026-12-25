@@ -220,11 +220,11 @@ class ProjectState:
                         ) VALUES (?, ?, ?, 'validated', ?, ?, 1, NULL, ?, ?)
                         ON CONFLICT(idx) DO UPDATE SET
                             status = 'validated',
-                            translation = excluded.translation,
-                            orig_sha256 = excluded.orig_sha256,
+                            translation = CASE WHEN records.status = 'validated' THEN records.translation ELSE excluded.translation END,
+                            orig_sha256 = CASE WHEN records.status = 'validated' THEN records.orig_sha256 ELSE excluded.orig_sha256 END,
                             attempts = records.attempts + 1,
                             last_error = NULL,
-                            warnings_json = excluded.warnings_json,
+                            warnings_json = CASE WHEN records.status = 'validated' THEN records.warnings_json ELSE excluded.warnings_json END,
                             updated_at = excluded.updated_at
                         ''',
                         (
