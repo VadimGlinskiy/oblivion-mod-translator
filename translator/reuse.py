@@ -257,3 +257,178 @@ def find_fuzzy_tm_hint(
                 'auto_apply_allowed': False,
             }
     return best
+
+
+# ============================================================================
+# P3.3-P3.4: Approved declarative templates for items (FR-08, T15)
+# ============================================================================
+DEFAULT_TEMPLATE_FIELDS = frozenset({
+    'ARMO.FULL', 'WEAP.FULL', 'CLOT.FULL', 'AMMO.FULL',
+    'ALCH.FULL', 'INGR.FULL', 'MISC.FULL', 'KEYM.FULL',
+    'SLGM.FULL', 'APPA.FULL',
+})
+FORBIDDEN_TEMPLATE_FIELDS = frozenset({'BOOK.DESC', 'INFO.NAM1', 'DIAL.FULL', 'SCPT.SCDA', 'QUST.CNAM'})
+
+
+def russian_plural_form(n: int, forms: tuple[str, str, str] | list[str]) -> str:
+    """Return Russian plural form for integer n using `(one, few, many)` (1/2/5/11/21)."""
+    if len(forms) != 3:
+        raise ValueError('Russian plural forms must have exactly 3 entries: [one, few, many]')
+    n_abs = abs(int(n))
+    mod100 = n_abs % 100
+    mod10 = n_abs % 10
+    if 11 <= mod100 <= 14:
+        return forms[2]
+    if mod10 == 1:
+        return forms[0]
+    if 2 <= mod10 <= 4:
+        return forms[1]
+    return forms[2]
+
+
+def propose_item_templates(records: list[dict[str, Any]], *, min_group_size: int = 2) -> list[dict[str, Any]]:
+    """Suggest unapproved candidate templates from repeated item naming series (separate from apply)."""
+    by_suffix: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for rec in records:
+        field = f"{rec.get('grup', '')}.{rec.get('champ', '')}"
+        if field not in DEFAULT_TEMPLATE_FIELDS:
+            continue
+        orig = _norm(rec.get('orig', ''))
+        m = re.fullmatch(r'([A-Za-z][A-Za-z -]+?)\s+of\s+([A-Za-z][A-Za-z -]+)', orig)
+        if m:
+            key = (field, f'of {m.group(2)}')
+            by_suffix.setdefault(key, []).append({'idx': rec.get('idx'), 'orig': orig, 'base': m.group(1), 'effect': m.group(2)})
+    proposals = []
+    for (field, suffix), items in sorted(by_suffix.items()):
+        if len(items) < min_group_size:
+            continue
+        proposals.append({
+            'id': f"proposal_{field.replace('.', '_').lower()}_{re.sub(r'[^a-z0-9]+', '_', suffix.lower()).strip('_')}",
+            'version': 1,
+            'approved': False,
+            'allowed_fields': [field],
+            'pattern': rf'(?P<base>.+?)\s+{re.escape(suffix)}',
+            'examples': [it['orig'] for it in items[:5]],
+            'count': len(items),
+        })
+    return proposals
+
+
+def _render_template_rule(rule: dict[str, Any], text: str) -> str | None:
+    pattern = rule.get('pattern')
+    if not isinstance(pattern, str):
+        return None
+    m = re.fullmatch(pattern, text)
+    if not m:
+        return None
+    slots = rule.get('slots', {})
+    ru_template = rule.get('ru_template', '')
+    rendered_slots: dict[str, str] = {}
+    for name, raw_val in m.groupdict().items():
+        spec = slots.get(name)
+        if not isinstance(spec, dict):
+            return None
+        stype = spec.get('type')
+        if stype == 'choice':
+            mapping = spec.get('ru_forms', {})
+            if raw_val not in mapping:
+                return None
+            rendered_slots[name] = str(mapping[raw_val])
+        elif stype == 'int':
+            if not re.fullmatch(r'\d+', raw_val):
+                return None
+            rendered_slots[name] = raw_val
+        elif stype == 'plural_ru':
+            if not re.fullmatch(r'\d+', raw_val):
+                return None
+            forms = spec.get('ru_forms')
+            if not isinstance(forms, (list, tuple)) or len(forms) != 3:
+                return None
+            rendered_slots[name] = f'{raw_val} {russian_plural_form(int(raw_val), forms)}'
+        else:
+            return None
+    try:
+        return ru_template.format(**rendered_slots)
+    except (KeyError, ValueError):
+        return None
+
+
+def validate_template_rule(rule: dict[str, Any]) -> tuple[bool, str]:
+    """Validate an approved declarative template rule against its own positive and negative tests."""
+    if not isinstance(rule, dict):
+        return False, 'rule must be a dict'
+    if rule.get('approved') is not True:
+        return False, 'rule is not explicitly approved'
+    for req in ('id', 'version', 'allowed_fields', 'pattern', 'slots', 'ru_template', 'positive_tests', 'negative_tests'):
+        if req not in rule:
+            return False, f'missing required field {req}'
+    allowed = set(rule['allowed_fields'])
+    if not allowed or (allowed & FORBIDDEN_TEMPLATE_FIELDS):
+        return False, 'rule targets forbidden non-item field(s)'
+    if not rule['positive_tests'] or not rule['negative_tests']:
+        return False, 'rule must include both positive_tests and negative_tests'
+    for case in rule['positive_tests']:
+        got = _render_template_rule(rule, case['input'])
+        if got != case['expected']:
+            return False, f"positive test failed for {case['input']!r}: got {got!r}, expected {case['expected']!r}"
+    for neg in rule['negative_tests']:
+        got = _render_template_rule(rule, neg)
+        if got is not None:
+            return False, f'negative test unexpectedly matched {neg!r} -> {got!r}'
+    return True, ''
+
+
+def apply_approved_templates(
+    records: list[dict[str, Any]],
+    rules: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Safely apply ONLY validated approved rules to allowed fields (FR-08, T15).
+
+    - Unapproved or invalid rules are skipped.
+    - If two rules match the same record, it is sent to `conflicts` for manual review.
+    - Every hit is logged in `hits`.
+    """
+    active_rules = []
+    rejected_rules = []
+    for rule in rules:
+        ok, reason = validate_template_rule(rule)
+        if ok:
+            active_rules.append(rule)
+        else:
+            rejected_rules.append({'id': rule.get('id', '?'), 'reason': reason})
+
+    translations: dict[int, str] = {}
+    hits: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+
+    for rec in records:
+        idx = int(rec['idx'])
+        field = f"{rec.get('grup', '')}.{rec.get('champ', '')}"
+        if field in FORBIDDEN_TEMPLATE_FIELDS:
+            continue
+        orig = _norm(rec.get('orig', ''))
+        matched = []
+        for rule in active_rules:
+            if field not in rule['allowed_fields']:
+                continue
+            rendered = _render_template_rule(rule, orig)
+            if rendered is not None:
+                matched.append((rule, rendered))
+        if len(matched) == 1:
+            rule, rendered = matched[0]
+            translations[idx] = rendered
+            hits.append({'idx': idx, 'rule_id': rule['id'], 'version': rule['version'], 'orig': orig, 'ru': rendered})
+        elif len(matched) > 1:
+            conflicts.append({
+                'idx': idx,
+                'orig': orig,
+                'matched_rules': [r['id'] for r, _ in matched],
+                'candidates': [txt for _, txt in matched],
+            })
+
+    return {
+        'translations': translations,
+        'hits': hits,
+        'conflicts': conflicts,
+        'rejected_rules': rejected_rules,
+    }
