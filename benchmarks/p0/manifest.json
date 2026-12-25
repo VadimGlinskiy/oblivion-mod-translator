@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "snapshot_utc": "2026-12-24T21:09:15Z",
+  "purpose": "P0 baseline inputs; frozen copies of locally available source XML; no translation outputs included",
+  "permission_basis": "Sources were already present in the user project workspace and were copied locally for this requested test preparation; no external files were downloaded or redistributed.",
+  "baseline": {
+    "project_commit": "16a996c1bd2d93c2918bd1bced7d5a09a164f3aa",
+    "python": "Python 3.15.2",
+    "eet_tool": {
+      "path": "eet_tool.py",
+      "sha256": "92346085548e0c072e15697fd6b8ce93da8d9aeea6537e6792ed80049ff50e69"
+    },
+    "skill": {
+      "path": "SKILL.md",
+      "sha256": "9256e0a38225d0a1feba65fe7c469be2bf150cf80bdee9e8574ee5c5b6e6e1f9"
+    },
+    "task_spec": {
+      "path": "TASK.md",
+      "sha256": "e90c9280079da75374fd0a75818a402f8eb86fbc6d1010e1cbd40dca294b7c60"
+    },
+    "config": {
+      "path": "config-baseline.json",
+      "sha256": "b215437cf042dbebfe27eb300aba2d7a001468d9b55d7b36498d349ae2fb84f3",
+      "source": "TASK.md section 3.1 defaults; provisional until local server/model is selected"
+    },
+    "expected_prepare": {
+      "path": "baseline-expected.json",
+      "sha256": "ea37712b63eb25f980fc6b22b039ea3986e684a6644771799e4d83e77b34af43"
+    }
+  },
+  "shared_inputs": {
+    "bdd_sqlite": {
+      "path": "../../data/bdd.sqlite",
+      "bytes": 47898624,
+      "sha256": "aad546306b23c0c4daa5af60234a766db70a2e692733ae63f080eb3d2e8023ea",
+      "snapshot": "frozen copy in zip; inner SQLite SHA-256 verified",
+      "snapshot_archive": "shared/bdd-snapshot.zip",
+      "snapshot_archive_sha256": "9848c3b038f7864df0c116f67cc784ff969e7b3f5ef05b4bad6a69dc90623728",
+      "snapshot_inner_sha256": "aad546306b23c0c4daa5af60234a766db70a2e692733ae63f080eb3d2e8023ea"
+    },
+    "bdd_source_gzip": {
+      "path": "../../data/BDD_Oblivion_Eng-Rus.xml.gz",
+      "bytes": 6041250,
+      "sha256": "f2bd04068f0e53f1c1d6dc784d16b485b0a723ab39d994579737568c52d6ead9"
+    },
+    "translation_memory": {
+      "path": "shared/tm_snapshot.json",
+      "entries": 0,
+      "sha256": "e3566b3a06430868d71e9287dfd6c6c520a3da027aabea01951d407ee131dc2f",
+      "note": "No project-level TM database found; existing per-work _tm_auto.json maps were empty."
+    }
+  },
+  "datasets": [
+    {
+      "id": "items-repeats",
+      "focus": "items-with-repeated-originals",
+      "source": "work/OrdenDesDrachen_fresh/orig_backup.xml",
+      "fixture": "fixtures/items-repeats.xml",
+      "bytes": 12913152,
+      "sha256": "ae529607aab5f6182ca6ed2444f1b3876589e26ba8d513cd7fe250b2d2eb90bd",
+      "record_count": 24224,
+      "coverage": {
+        "DIAL": 2305,
+        "INFO": 9385,
+        "QUST": 2633,
+        "BOOK": 679,
+        "item_records": 590,
+        "formatted_books": 314,
+        "duplicate_item_text_groups": 48,
+        "duplicate_item_rows": 154,
+        "duplicate_item_extra_occurrences": 106
+      }
+    },
+    {
+      "id": "quest-dialogue",
+      "focus": "quests-and-dialogue",
+      "source": "work/JoinTheMythicDawn/orig_backup.xml",
+      "fixture": "fixtures/quest-dialogue.xml",
+      "bytes": 1206134,
+      "sha256": "4730615e8d5030721a006a73312c22288c401caeeb0845c28e37bafdfec3f4f1",
+      "record_count": 1972,
+      "coverage": {
+        "DIAL": 111,
+        "INFO": 835,
+        "QUST": 601,
+        "BOOK": 20,
+        "item_records": 0,
+        "formatted_books": 10,
+        "duplicate_item_text_groups": 0,
+        "duplicate_item_rows": 0,
+        "duplicate_item_extra_occurrences": 0
+      }
+    },
+    {
+      "id": "books-formatting",
+      "focus": "books-and-markup",
+      "source": "work/ShroudOverStalrousManor/orig_backup.xml",
+      "fixture": "fixtures/books-formatting.xml",
+      "bytes": 914647,
+      "sha256": "b6d5af55ae06c09719d248b2c79b7f7359714630a60ddc17bee9791efeade7cc",
+      "record_count": 1827,
+      "coverage": {
+        "DIAL": 67,
+        "INFO": 429,
+        "QUST": 205,
+        "BOOK": 75,
+        "item_records": 83,
+        "formatted_books": 19,
+        "duplicate_item_text_groups": 9,
+        "duplicate_item_rows": 18,
+        "duplicate_item_extra_occurrences": 9
+      }
+    }
+  ],
+  "execution": {
+    "translation_runs": "not-run",
+    "api_calls": 0,
+    "model": "not selected",
+    "cloud_allowed": false
+  },
+  "p0_reports": {
+    "baseline_a": {
+      "json_path": "baseline-a.json",
+      "json_sha256": "bf155645e46c842f86765024fa85492cc13c3713e050af0a9f3e58713187fdfb",
+      "markdown_path": "baseline-a.md",
+      "markdown_sha256": "934a732e73535683de133ff5744ba75c49af719f921858e5726c8e90274b1959"
+    }
+  }
+}

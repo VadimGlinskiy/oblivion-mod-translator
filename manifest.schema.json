@@ -24,6 +24,18 @@
         "mod_xml": { "type": "string" },
         "source_xml_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "applied_xml_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "output_xml": { "type": "string" },
+        "output_xml_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "output_inputs_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "output_registry": {
+          "type": "object",
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string" },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          },
+          "additionalProperties": false
+        },
         "legacy_target_unverified": { "type": "boolean" },
         "total_esps": { "type": "integer", "minimum": 0 },
         "chunks": { "type": "object" }

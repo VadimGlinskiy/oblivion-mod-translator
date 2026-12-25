@@ -1,0 +1,399 @@
+{
+  "bdd_snapshot_sha256": "aad546306b23c0c4daa5af60234a766db70a2e692733ae63f080eb3d2e8023ea",
+  "datasets": {
+    "books-formatting": {
+      "bdd_auto": 0,
+      "bdd_idx_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "bdd_map_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "chunk_plan": {
+        "books_01": {
+          "count": 36,
+          "type": "book",
+          "words": 4022
+        },
+        "dial_01": {
+          "count": 430,
+          "type": "dialogue",
+          "words": 5715
+        },
+        "ent_01": {
+          "count": 514,
+          "type": "entity",
+          "words": 2435
+        },
+        "quests": {
+          "count": 112,
+          "type": "quest",
+          "words": 5179
+        },
+        "scripts": {
+          "count": 127,
+          "type": "script",
+          "words": 1590
+        }
+      },
+      "chunk_plan_sha256": "2ca3019211284049f6379de0038a9a1670302a9c32a49004480c3c76acbdd87b",
+      "context_count": 494,
+      "context_idx_sha256": "72103dae1bfa09374378727b369de733a6b86224c32bb471e8d98ec1cb993ac0",
+      "deduplicated": 2,
+      "dups_map_sha256": "0af140870e6cb1afeb1351a582cdcb650c8294f13eb4490ed9edfcdce5ca871e",
+      "plan_category_counts": {
+        "already_translated": 187,
+        "bdd": 0,
+        "duplicate": 2,
+        "excluded_technical": 404,
+        "model": 1219,
+        "status_review": 15,
+        "template": 0,
+        "tm": 0,
+        "unsupported": 0
+      },
+      "plan_category_idx_sha256": {
+        "already_translated": "bdd43304cb9809abb9fc00803abd2d9e03c189ecbab5674d9a6cfe41738048d9",
+        "bdd": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "duplicate": "943d768234d99aa37ecbf5cc8cf4a710c083a622f1f65b30e0b4a60eefdbe6bc",
+        "excluded_technical": "bb5b79e8b2a11463d7b00298c85a080ea561e8a5da86b3a9df1fe21d93448eac",
+        "model": "17a48cfa7ad8fedff0b64372a78ec234d222dfd3473f4371d29f67c0a56bf97a",
+        "status_review": "ee3f087b42ecbf140cea33becd92a800f1585ccf249b10983a0edc3e78fa41a9",
+        "template": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "tm": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "unsupported": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "required_count": 1236,
+      "required_idx_sha256": "a9c0470f56be0aa0d873b69bb8ed7d736b5d6734018bde9dba89c97d71496064",
+      "source_xml_sha256": "b6d5af55ae06c09719d248b2c79b7f7359714630a60ddc17bee9791efeade7cc",
+      "status_issues": 15,
+      "status_issues_sha256": "e096d69b7d3d42e480358f7d440a59bd6b930f1a8138d7062c985ea5013c8a86",
+      "target_count": 1219,
+      "target_idx_sha256": "17a48cfa7ad8fedff0b64372a78ec234d222dfd3473f4371d29f67c0a56bf97a",
+      "tm_auto": 0,
+      "tm_map_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "tm_skipped": 0,
+      "total_esps": 1827,
+      "uncovered_count": 0,
+      "uncovered_fields_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "items-repeats": {
+      "bdd_auto": 9,
+      "bdd_idx_sha256": "36d3b525d407a4020b480cb9d4ab24815b6460c40b5f94178967cb24b7065660",
+      "bdd_map_sha256": "d726427dc6e56db75c97e17e63f20473777dde4375926e0e5f1b6fb293d493a7",
+      "chunk_plan": {
+        "books_01": {
+          "count": 70,
+          "type": "book",
+          "words": 7985
+        },
+        "books_02": {
+          "count": 47,
+          "type": "book",
+          "words": 7819
+        },
+        "books_03": {
+          "count": 48,
+          "type": "book",
+          "words": 7999
+        },
+        "books_04": {
+          "count": 18,
+          "type": "book",
+          "words": 7629
+        },
+        "books_05": {
+          "count": 26,
+          "type": "book",
+          "words": 7751
+        },
+        "books_06": {
+          "count": 29,
+          "type": "book",
+          "words": 7929
+        },
+        "books_07": {
+          "count": 32,
+          "type": "book",
+          "words": 7704
+        },
+        "books_08": {
+          "count": 30,
+          "type": "book",
+          "words": 7230
+        },
+        "books_09": {
+          "count": 9,
+          "type": "book",
+          "words": 4746
+        },
+        "dial_01": {
+          "count": 614,
+          "type": "dialogue",
+          "words": 6938
+        },
+        "dial_02": {
+          "count": 738,
+          "type": "dialogue",
+          "words": 7986
+        },
+        "dial_03": {
+          "count": 636,
+          "type": "dialogue",
+          "words": 7992
+        },
+        "dial_04": {
+          "count": 605,
+          "type": "dialogue",
+          "words": 7992
+        },
+        "dial_05": {
+          "count": 738,
+          "type": "dialogue",
+          "words": 8000
+        },
+        "dial_06": {
+          "count": 657,
+          "type": "dialogue",
+          "words": 7890
+        },
+        "dial_07": {
+          "count": 796,
+          "type": "dialogue",
+          "words": 7964
+        },
+        "dial_08": {
+          "count": 705,
+          "type": "dialogue",
+          "words": 7703
+        },
+        "dial_09": {
+          "count": 653,
+          "type": "dialogue",
+          "words": 8000
+        },
+        "dial_10": {
+          "count": 721,
+          "type": "dialogue",
+          "words": 7992
+        },
+        "dial_11": {
+          "count": 866,
+          "type": "dialogue",
+          "words": 7976
+        },
+        "dial_12": {
+          "count": 712,
+          "type": "dialogue",
+          "words": 8000
+        },
+        "dial_13": {
+          "count": 764,
+          "type": "dialogue",
+          "words": 7973
+        },
+        "dial_14": {
+          "count": 356,
+          "type": "dialogue",
+          "words": 3328
+        },
+        "ent_01": {
+          "count": 900,
+          "type": "entity",
+          "words": 2431
+        },
+        "ent_02": {
+          "count": 900,
+          "type": "entity",
+          "words": 2353
+        },
+        "ent_03": {
+          "count": 900,
+          "type": "entity",
+          "words": 1526
+        },
+        "ent_04": {
+          "count": 900,
+          "type": "entity",
+          "words": 3352
+        },
+        "ent_05": {
+          "count": 11,
+          "type": "entity",
+          "words": 178
+        },
+        "quests_01": {
+          "count": 269,
+          "type": "quest",
+          "words": 7999
+        },
+        "quests_02": {
+          "count": 278,
+          "type": "quest",
+          "words": 8121
+        },
+        "quests_03": {
+          "count": 284,
+          "type": "quest",
+          "words": 7943
+        },
+        "quests_04": {
+          "count": 211,
+          "type": "quest",
+          "words": 5906
+        },
+        "scripts_01": {
+          "count": 600,
+          "type": "script",
+          "words": 4408
+        },
+        "scripts_02": {
+          "count": 600,
+          "type": "script",
+          "words": 4571
+        },
+        "scripts_03": {
+          "count": 600,
+          "type": "script",
+          "words": 4289
+        },
+        "scripts_04": {
+          "count": 600,
+          "type": "script",
+          "words": 3965
+        },
+        "scripts_05": {
+          "count": 149,
+          "type": "script",
+          "words": 894
+        }
+      },
+      "chunk_plan_sha256": "4070082e7719c60ab144fb844abdff50e0e14743264f0aa920a7ebc2ea077826",
+      "context_count": 11629,
+      "context_idx_sha256": "a79537980c0a3f37e0e3bb10c88e82c797bb9373d93a7cff6e81392c8b32d4dc",
+      "deduplicated": 287,
+      "dups_map_sha256": "37c821c3ccad92c3795b8308f0511f671f7dabe49443acc2e85f18ce47820121",
+      "plan_category_counts": {
+        "already_translated": 1599,
+        "bdd": 9,
+        "duplicate": 287,
+        "excluded_technical": 5091,
+        "model": 17072,
+        "status_review": 166,
+        "template": 0,
+        "tm": 0,
+        "unsupported": 0
+      },
+      "plan_category_idx_sha256": {
+        "already_translated": "b7358513b5c9b66e44b1dbf4d523da6fb6acbdedb8c6109f758c3ca355271beb",
+        "bdd": "36d3b525d407a4020b480cb9d4ab24815b6460c40b5f94178967cb24b7065660",
+        "duplicate": "210527cc8b81d9f5a82ef1635764029d232e622b9f0186b6740c0cbdcea13620",
+        "excluded_technical": "6dc63e77663b15d97f6e6a6d697b4e8c7dba2231fea7eaf814ef2455955414aa",
+        "model": "78860d350aea2a2a097cae3480e4965e698103ce57645fd8a23acf1634efe377",
+        "status_review": "35fba2c9af8b4276c0e70475431c1ec7b8d8ad8fdfd67efeba0b3567869e2c31",
+        "template": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "tm": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "unsupported": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "required_count": 17534,
+      "required_idx_sha256": "104f6e7240d60d5cbfe694acc2c334b180bed6249bdb3debbdcd1799766e09de",
+      "source_xml_sha256": "ae529607aab5f6182ca6ed2444f1b3876589e26ba8d513cd7fe250b2d2eb90bd",
+      "status_issues": 166,
+      "status_issues_sha256": "01568848a53398d1a654b495c8785a92d1aba74732ad65a76451dff6231a587c",
+      "target_count": 17072,
+      "target_idx_sha256": "78860d350aea2a2a097cae3480e4965e698103ce57645fd8a23acf1634efe377",
+      "tm_auto": 0,
+      "tm_map_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "tm_skipped": 0,
+      "total_esps": 24224,
+      "uncovered_count": 0,
+      "uncovered_fields_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "quest-dialogue": {
+      "bdd_auto": 0,
+      "bdd_idx_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "bdd_map_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "chunk_plan": {
+        "books_01": {
+          "count": 5,
+          "type": "book",
+          "words": 950
+        },
+        "dial_01": {
+          "count": 320,
+          "type": "dialogue",
+          "words": 6459
+        },
+        "dial_02": {
+          "count": 245,
+          "type": "dialogue",
+          "words": 4870
+        },
+        "ent_01": {
+          "count": 27,
+          "type": "entity",
+          "words": 65
+        },
+        "quests": {
+          "count": 109,
+          "type": "quest",
+          "words": 3815
+        },
+        "scripts": {
+          "count": 24,
+          "type": "script",
+          "words": 217
+        }
+      },
+      "chunk_plan_sha256": "068384d052ac59c2e712a590dede4ffa479ff4d51bcda5cc3c806fa296f2fdbe",
+      "context_count": 871,
+      "context_idx_sha256": "8f949438be3b9dcda2aa48178ef76c984911febda4f2937ef6600a3bb6077b76",
+      "deduplicated": 38,
+      "dups_map_sha256": "e1dcd907ea796dfa3d0a764e5750d69569468f03d5c775b8e1bf40b741b5bf3b",
+      "plan_category_counts": {
+        "already_translated": 652,
+        "bdd": 0,
+        "duplicate": 38,
+        "excluded_technical": 523,
+        "model": 730,
+        "status_review": 29,
+        "template": 0,
+        "tm": 0,
+        "unsupported": 0
+      },
+      "plan_category_idx_sha256": {
+        "already_translated": "ed3845bd8a7ea17ff9e2b73d4da02b06d708c6223cd2e6b58a8bb330b2b51823",
+        "bdd": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "duplicate": "c2b45336881f2599a6f86ee72a28878e5fe6182af3e1b6a0fe8eb2ca32ef1323",
+        "excluded_technical": "25e5ae3755137bc3cda6f69a8b3cbcb1f0f4cb63269cef956c0a2947271ae42a",
+        "model": "22fda1655480a8bf166c0d5113f3193499be9df24b321e00426b664fcccc012b",
+        "status_review": "d9531b4cfb2bd5b93d06366d1315b0fb17b8250bb1f5d366698fb43dbdbc57c2",
+        "template": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "tm": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "unsupported": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "required_count": 797,
+      "required_idx_sha256": "6f824e56c3c15f15dddd59631a277a6d499eaf52f7cbbc857fda65ddc58ffc7d",
+      "source_xml_sha256": "4730615e8d5030721a006a73312c22288c401caeeb0845c28e37bafdfec3f4f1",
+      "status_issues": 29,
+      "status_issues_sha256": "58b15f8538353b5922d45cc40de30b9487d6f048ef764b3ae2b175937c2c9e7b",
+      "target_count": 730,
+      "target_idx_sha256": "22fda1655480a8bf166c0d5113f3193499be9df24b321e00426b664fcccc012b",
+      "tm_auto": 0,
+      "tm_map_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "tm_skipped": 0,
+      "total_esps": 1972,
+      "uncovered_count": 0,
+      "uncovered_fields_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  },
+  "documented_corrections": [
+    "Equal-frequency quest selection uses a stable lexical tie-break, preventing hash-seed-dependent dialogue chunking.",
+    "The shared plan classifies approved empty DIAL entries and STATUS=0 records with existing translations as already translated.",
+    "Apply blocks absent planned or unsupported translation indices, including when --force is supplied."
+  ],
+  "generated_from_commit": "16a996c1bd2d93c2918bd1bced7d5a09a164f3aa",
+  "generated_from_eet_tool_sha256": "92346085548e0c072e15697fd6b8ce93da8d9aeea6537e6792ed80049ff50e69",
+  "schema_version": 1,
+  "settings": {
+    "chunk_words": 8000,
+    "model_calls": 0,
+    "tm_entries": 0
+  }
+}

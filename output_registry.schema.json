@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VadimGlinskiy/oblivion-mod-translator/output_registry.schema.json",
+  "title": "Oblivion Mod Translator output registry",
+  "type": "object",
+  "required": ["schema_version", "project", "outputs"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "project": {
+      "type": "object",
+      "required": ["mod_xml", "source_xml_sha256", "total_esps"],
+      "properties": {
+        "mod_xml": { "type": "string" },
+        "source_xml_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "total_esps": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind", "expected_indices", "required", "allow_partial"],
+        "properties": {
+          "kind": { "type": "string" },
+          "chunk": { "type": "string" },
+          "expected_indices": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0 }
+          },
+          "required": { "type": "boolean" },
+          "allow_partial": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "local": {
+      "base_url": "http://127.0.0.1:1234/v1",
+      "model": "auto",
+      "context_tokens": 8192,
+      "max_output_tokens": 3072,
+      "temperature": 0.2,
+      "parallel": 1,
+      "timeout_seconds": 300
+    }
+  },
+  "budget": {
+    "allow_cloud": false,
+    "max_cost_usd": 0
+  },
+  "batch": {
+    "reserve_tokens": 512,
+    "max_rows": 32
+  },
+  "quality": {
+    "max_repair_attempts": 2,
+    "sample_percent": 5
+  },
+  "reuse": {
+    "templates": false,
+    "fuzzy_hints": false
+  },
+  "transport": "json"
+}

@@ -19,7 +19,7 @@
 3. **Словарь мода.** Сначала нейросеть переводит только короткую пачку с именами персонажей, названиями мест и предметов. Из этого скрипт собирает единый словарь мода, чтобы один и тот же персонаж или предмет везде назывался одинаково.
 4. **Короткие шпаргалки на каждую пачку.** Для каждого куска текста скрипт вырезает только те термины из словаря и официальной базы, которые реально встречаются в этом куске — нейросеть не перечитывает всю базу заново.
 5. **Перевод по кускам (можно прерываться).** Нейросеть переводит журнал квестов, пишет короткий пересказ сюжета, а затем переводит книги и диалоги. Каждый готовый кусок сразу сохраняется отдельным файлом в папке `work` — если сессия оборвётся, следующий запуск с тем же промптом сам пропустит готовое (`[DONE]`) и продолжит с места остановки (`[TODO]`).
-6. **Проверка на ошибки.** `eet_tool audit` проверяет пропуски, HTML-теги книг, символы шрифта 1С, `cp1251`, пробелы перед `!`/`?`, статус 80 и эвристики обращений/рода. Проверку сохранности форматных спецификаторов (`%s`, `%d`, игровые плейсхолдеры) выполняет только отдельный `modqa` technical analyzer; `eet_tool audit` её не дублирует.
+6. **Проверка на ошибки.** `eet_tool audit` проверяет пропуски, HTML-теги книг, символы шрифта 1С, `cp1251`, пробелы перед `!`/`?`, статус 80 и эвристики обращений/рода. Сохранность спецификаторов и игровых подстановок нужно сверять отдельно. Встроенный аудит пока их не проверяет.
 7. **Безопасная сборка обратно.** Если ошибок нет, скрипт автоматически меняет английские картинки-буквицы в книгах (`Book/fancy_font/...`) на русские буквицы 1С (`Book_rus/fancy_font/r_01..28.dds`, а для редких букв без текстуры убирает чужую латинскую картинку), подставляет все переводы по номерам во временный файл, перепроверяет целостность XML и только потом заменяет `.xml` (не трогая служебные поля, BOM и CRLF). Всем новым строчкам ставится статус `50` («На проверке», не зелёный `99`) — загружаешь `.xml` обратно в ESP-ESM Translator, пробегаешься глазами и собираешь готовый мод.
 
 `manifest.json` версии 1 хранит SHA-256 исходного backup XML и итогового XML после `apply`. QA считает итоговый XML актуальным только при совпадении его хеша; иначе проверяет backup вместе с текущими `out/*.json`. Старые manifest без версии и хешей остаются читаемыми и обновляются после `apply`.
@@ -50,6 +50,8 @@ C:\Users\ТВОЕ_ИМЯ\.agents\skills\oblivion-mod-translate\SKILL.md
 
 ### 3. Перевести мод
 
+По умолчанию навык поручает перевод текущему агенту. Переменная PowerShell `$env:EET_TRANSLATOR_MODE = "local"` выбирает локальный режим в инструкции навыка. Сейчас CLI сам не читает переменную и ещё не генерирует перевод через сервер. Для возврата к агенту задай `$env:EET_TRANSLATOR_MODE = "agent"`.
+
 Выгрузи `.esp` из ESP-ESM Translator в `.xml` и напиши агенту:
 
 ```text
@@ -69,6 +71,16 @@ python eet_tool.py lookup "Champion of Cyrodiil" "Mundane Ring" "Blackwood Compa
 # Проверить XML, подставить ваниль 1С, убрать дубли и порезать на куски
 python eet_tool.py prepare "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 
+# Оценить план без обращения к модели; JSON-файл создаётся только с --report
+python eet_tool.py estimate "D:\Projects\ESP\MyMod.xml" --config config.json --report "estimate.json"
+
+# Создать проект и продолжить только его после прерывания
+python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config config.json
+python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config config.json --resume
+
+# Посмотреть этап, готовые ключи, остаток, предупреждения и журнал расходов
+python eet_tool.py progress --work "work\MyMod"
+
 # Собрать общий глоссарий мода (после перевода out/ent_*.json)
 python eet_tool.py build-glossary --work "work\MyMod"
 
@@ -87,9 +99,22 @@ python eet_tool.py extract-pronouns --work "work\MyMod" --mode vy
 # Проверить перевод и сохранить полный машиночитаемый аудит
 python eet_tool.py audit "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --report "work\MyMod\audit_report.json"
 
-# Записать перевод обратно в XML (STATUS=50, BOM и CRLF не ломаются)
+# Собрать проверенный перевод в новый XML, не перезаписывая исходник
+python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --output "D:\Projects\ESP\MyMod.ru.xml"
+
+# Старый вариант apply без --output сохраняет поведение записи в исходный путь
 python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 ```
+
+`translate` принимает `--mode agent|local|cloud|hybrid`, `--config` (пример: [config.example.json](config.example.json)), `--resume`, `--output` и `--max-cost-usd`:
+- **Режим `agent` (по умолчанию):** файловая очередь `prepare` → `next-task` → `submit-task` → `progress --json` → `apply --output` (без сетевых вызовов, состояние в `work/<Mod>/state/project.sqlite`).
+- **Режим `local`:** автономный перевод через локальный OpenAI-совместимый сервер на `127.0.0.1` (LM Studio / `llama-server`), работает от окна `4096` токенов, защищает теги маркерами, сам дробит длинные книги и собирает `PLOT_SUMMARY.md` на Python.
+- **Выбор режима:** явный `--mode` имеет приоритет над переменной `EET_TRANSLATOR_MODE` (`agent` или `local`; при `--resume` сохраняется режим из `manifest.json`).
+- **Ручная вычитка:** `export-review --work <dir> --output <file.jsonl>` и `import-review --work <dir> --input <file.jsonl> --author <name>`.
+
+Для новых команд (`estimate`, `translate`, `progress`, `next-task`, `submit-task`, `export-review`, `import-review`, `apply --output`) коды завершения: `0` — успех (`WARN` не ломает код `0`); `2` — аргумент или конфигурация (включая `--force` с `--output`); `3` — данные, незавершённый перевод или обязательный `REVIEW`; `4` — сервер недоступен; `5` — остановка по бюджету; `6` — несовместимая рабочая папка или занятая блокировка. Старые команды сохраняют прежние коды.
+
+**Схемы, откат и тесты:** форматы зафиксированы в [manifest.schema.json](manifest.schema.json), [output_registry.schema.json](output_registry.schema.json) и [audit_report.schema.json](audit_report.schema.json). При `apply --output` исходный XML и `orig_backup.xml` остаются нетронутыми — для отката достаточно удалить новую копию и открыть исходник в EET4. Быстрые синтетические тесты (без GPU и сети): `python -m unittest discover -s tests -v`; тяжёлые прогоны по P0-фикстурам: `python -m unittest tests/local_p0_baselines.py -v`.
 
 ## Тест на реальном моде
 

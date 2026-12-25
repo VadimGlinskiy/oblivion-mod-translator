@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 *.orig
 *.bak
+TASK.md
+benchmarks/p0/fixtures/
+benchmarks/p0/shared/bdd-snapshot.zip

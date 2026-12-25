@@ -18,6 +18,12 @@
     "mod_xml": { "type": "string" },
     "source_xml_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "outputs_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "dups_sha256": {
+      "oneOf": [
+        { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        { "type": "null" }
+      ]
+    },
     "summary": {
       "type": "object",
       "required": [
