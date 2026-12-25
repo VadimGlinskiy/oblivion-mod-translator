@@ -10,10 +10,19 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from translator import agent_queue
+from translator.cost import (
+    BudgetExceededError,
+    BudgetLedger,
+    calculate_call_cost,
+    resolve_effective_budget,
+    upper_bound_call_cost,
+    validate_config_schema,
+)
 from translator.providers import (
     OpenAICompatClient,
     ProviderAuthOrModelError,
@@ -223,6 +232,49 @@ def build_plot_summary_python(work_dir: Path, esps: list, valid_merged: dict[int
     return notes
 
 
+def _summarize_usage_by_profile_and_stage(work_dir: Path) -> dict[str, Any]:
+    usage_path = work_dir / 'reports' / 'usage.jsonl'
+    by_profile: dict[str, dict[str, Any]] = {}
+    by_stage: dict[str, dict[str, Any]] = {}
+    if not usage_path.is_file():
+        return {'by_profile': {}, 'by_stage': {}}
+    for line in usage_path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        prof = str(row.get('profile') or 'unknown')
+        stg = str(row.get('stage') or 'unknown')
+        for bucket, key in ((by_profile, prof), (by_stage, stg)):
+            entry = bucket.setdefault(key, {
+                'requests': 0,
+                'input_tokens': 0,
+                'cached_input_tokens': 0,
+                'output_tokens': 0,
+                'cost_usd': Decimal('0'),
+                'retries': 0,
+            })
+            entry['requests'] += 1
+            entry['input_tokens'] += int(row.get('input_tokens', 0) or 0)
+            entry['cached_input_tokens'] += int(row.get('cached_input_tokens', 0) or 0)
+            entry['output_tokens'] += int(row.get('output_tokens', 0) or 0)
+            if row.get('cost_usd') is not None:
+                try:
+                    entry['cost_usd'] += Decimal(str(row['cost_usd']))
+                except Exception:
+                    pass
+            if row.get('is_retry'):
+                entry['retries'] += 1
+    for bucket in (by_profile, by_stage):
+        for entry in bucket.values():
+            entry['cost_usd'] = format(entry['cost_usd'], 'f')
+    return {'by_profile': by_profile, 'by_stage': by_stage}
+
+
 def _write_summary_reports(tool, work_dir: Path, manifest: dict, *, model_id: str,
                            context_tokens: int, context_source: str,
                            structured_output: bool, audit_report: dict | None) -> None:
@@ -231,6 +283,8 @@ def _write_summary_reports(tool, work_dir: Path, manifest: dict, *, model_id: st
     usage = tool._read_usage_summary(work_dir)
     pending_reviews = tool._read_pending_review_entries(work_dir)
     plan = manifest.get('translation_plan', {})
+    breakdown = _summarize_usage_by_profile_and_stage(work_dir)
+    ledger_totals = BudgetLedger(work_dir).totals() if (work_dir / 'state' / 'project.sqlite').is_file() else None
     summary = {
         'schema_version': 1,
         'mod_xml': manifest.get('mod_xml', ''),
@@ -253,7 +307,19 @@ def _write_summary_reports(tool, work_dir: Path, manifest: dict, *, model_id: st
             'cached_tokens': usage['cached_tokens'],
             'output_tokens': usage['output_tokens'],
             'cost_usd': format(usage['cost_usd'], 'f') if usage['cost_known'] and usage['cost_usd'] is not None else None,
+            'by_profile': breakdown['by_profile'],
+            'by_stage': breakdown['by_stage'],
         },
+        'budget_ledger': (
+            {
+                'spent_usd': format(ledger_totals['spent_usd'], 'f'),
+                'held_reserved_usd': format(ledger_totals['held_reserved_usd'], 'f'),
+                'committed_usd': format(ledger_totals['committed_usd'], 'f'),
+                'held_timeout_count': ledger_totals['held_timeout_count'],
+            }
+            if ledger_totals is not None
+            else None
+        ),
         'audit_summary': audit_report['summary'] if audit_report is not None else None,
     }
     tool._write_json_atomic(reports_dir / 'summary.json', summary)
@@ -267,7 +333,288 @@ def _write_summary_reports(tool, work_dir: Path, manifest: dict, *, model_id: st
         f"- Requests: **{usage['requests']}**, input tokens: **{usage['input_tokens']:,}** (cached: {usage['cached_tokens']:,}), output tokens: **{usage['output_tokens']:,}**",
         '',
     ]
+    if breakdown['by_profile']:
+        md.append('## Spend by profile')
+        md.append('| Profile | Requests | Input | Cached | Output | Cost (USD) |')
+        md.append('|---|---:|---:|---:|---:|---:|')
+        for prof, row in sorted(breakdown['by_profile'].items()):
+            md.append(f"| {prof} | {row['requests']} | {row['input_tokens']:,} | {row['cached_input_tokens']:,} | {row['output_tokens']:,} | ${row['cost_usd']} |")
+        md.append('')
+    if breakdown['by_stage']:
+        md.append('## Spend by stage')
+        md.append('| Stage | Requests | Input | Output | Retries | Cost (USD) |')
+        md.append('|---|---:|---:|---:|---:|---:|')
+        for stg, row in sorted(breakdown['by_stage'].items()):
+            md.append(f"| {stg} | {row['requests']} | {row['input_tokens']:,} | {row['output_tokens']:,} | {row['retries']} | ${row['cost_usd']} |")
+        md.append('')
     (reports_dir / 'summary.md').write_text('\n'.join(md), encoding='utf-8')
+
+
+def validate_cloud_mode_preflight(
+    mode: str,
+    loaded_config: dict[str, Any] | None,
+    cli_max_cost_usd: Decimal | None,
+    *,
+    env: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], Decimal]:
+    """Enforce all 4 P2.4/FR-09 preconditions before any cloud/hybrid call."""
+    if mode not in ('cloud', 'hybrid'):
+        raise ValueError(f'CONFIGURATION ERROR: expected cloud or hybrid mode, got {mode!r}')
+    if not isinstance(loaded_config, dict):
+        raise ValueError('CONFIGURATION ERROR: cloud/hybrid mode requires --config with profiles.cloud and budget.')
+    validated = validate_config_schema(
+        loaded_config,
+        require_cloud=True,
+        require_cloud_api_key=True,
+        env=env,
+    )
+    allow_cloud, effective_limit = resolve_effective_budget(loaded_config.get('budget'), cli_max_cost_usd)
+    if not allow_cloud:
+        raise ValueError('CONFIGURATION ERROR: cloud/hybrid calls require budget.allow_cloud=true in config.')
+    if effective_limit <= 0:
+        raise ValueError('CONFIGURATION ERROR: cloud/hybrid calls require a positive budget limit (max_cost_usd > 0).')
+    return validated['cloud'], effective_limit
+
+
+def should_route_to_cloud(mode: str, unit_kind: str, *, failed_locally: bool = False) -> bool:
+    """Explicit complexity routing for hybrid mode (P2.5, FR-09)."""
+    if mode == 'cloud':
+        return True
+    if mode == 'hybrid':
+        return unit_kind == 'book' or failed_locally
+    return False
+
+
+def run_cloud_translation(
+    tool,
+    *,
+    work_dir: Path,
+    mod_path: Path,
+    manifest: dict,
+    cloud_profile: dict[str, Any],
+    budget_limit_usd: Decimal,
+    settings: dict,
+    db_path: Path,
+    client_override=None,
+    stage_filter: set[str] | None = None,
+) -> dict[str, Any]:
+    """Execute paid cloud calls with strict per-call reservation and timeout hold (P2.3-P2.6)."""
+    manifest, registry, esps = agent_queue._load_project_context(tool, work_dir)
+    state = ProjectState(work_dir)
+    state.init_schema(
+        source_xml_sha256=manifest['source_xml_sha256'],
+        mod_xml=str(mod_path.resolve()),
+        total_esps=len(esps),
+    )
+    ledger = BudgetLedger(work_dir)
+    usage_path = work_dir / 'reports' / 'usage.jsonl'
+    review_path = work_dir / 'reports' / 'review.jsonl'
+
+    with WorkLock(work_dir):
+        valid_merged, _, output_error = agent_queue._get_validated_map(tool, work_dir, esps, registry, state)
+        if output_error:
+            tool._modern_fail(3, f'DATA ERROR: {output_error}')
+
+        units = agent_queue._ordered_work_units(manifest, registry)
+        if stage_filter is not None:
+            units = [u for u in units if u['kind'] in stage_filter]
+        pending_total = sum(
+            1 for u in units for idx in u['expected_indices'] if idx not in valid_merged
+        )
+        if pending_total == 0:
+            return {'requests': 0, 'model': cloud_profile['model'], 'skipped_server': True}
+
+        client = client_override or OpenAICompatClient(
+            base_url=cloud_profile['base_url'],
+            timeout_seconds=cloud_profile['timeout_seconds'],
+            max_http_retries=0,  # Never auto-retry paid cloud calls without idempotency guarantee (FR-09)
+            local_only=False,
+            api_key=cloud_profile['api_key'],
+        )
+        pricing = cloud_profile['pricing']
+        max_out = int(cloud_profile['max_output_tokens'])
+        ctx_tokens = int(cloud_profile['context_tokens'])
+        max_rows_cfg = int(settings['max_rows'])
+        max_repair_attempts = int(settings.get('repair_attempts', 2))
+
+        # Pre-flight disclosure before the first paid cloud call (FR-09, P2.5)
+        committed_before = ledger.totals()['committed_usd']
+        print(
+            f"Cloud execution plan: url={cloud_profile['base_url']} model={cloud_profile['model']} "
+            f"targets={pending_total} committed=${format(committed_before, 'f')} limit=${format(budget_limit_usd, 'f')}"
+        )
+
+        req_seq = 0
+        attempts_by_idx: dict[int, int] = {}
+        review_logged: set[int] = set()
+
+        for unit in units:
+            output_rel = unit['output_rel']
+            expected_indices = list(unit['expected_indices'])
+            while True:
+                valid_merged, _, _ = agent_queue._get_validated_map(tool, work_dir, esps, registry, state)
+                remaining = [i for i in expected_indices if i not in valid_merged and i not in review_logged]
+                if not remaining:
+                    break
+                selected, scene_context = agent_queue._pack_next_batch(
+                    tool, unit, remaining, esps,
+                    context_tokens=ctx_tokens,
+                    max_rows=max_rows_cfg,
+                )
+                targets, key_map, haystack_parts = {}, {}, []
+                for pos, idx in enumerate(selected, 1):
+                    sk = str(pos)
+                    orig = esps[idx].findtext('ORIGINAL') or ''
+                    masked, markers = protect_text(orig)
+                    targets[sk] = masked
+                    haystack_parts.append(orig)
+                    key_map[sk] = {
+                        'idx': idx,
+                        'orig_sha256': _sha256_text(orig),
+                        'markers': markers,
+                        'chunk': unit['chunk'],
+                        'output_rel': output_rel,
+                    }
+                terms = agent_queue._select_relevant_terms(tool, work_dir, '\n'.join(haystack_parts), db_path=db_path)
+                sys_prompt = agent_queue.BASE_1C_RULES + '\n' + agent_queue.KIND_RULES.get(unit['kind'], '')
+                user_payload = json.dumps({'terms': terms, 'context': scene_context, 'targets': targets}, ensure_ascii=False)
+
+                _, high_in = tool._token_bounds(sys_prompt + '\n' + user_payload)
+                reserve_usd = upper_bound_call_cost(high_in + 64, max_out, pricing)
+                req_seq += 1
+                req_id = f'cloud_{int(time.time() * 1000)}_{req_seq:04d}'
+
+                try:
+                    ledger.reserve(
+                        request_id=req_id,
+                        profile='cloud',
+                        stage=unit['kind'],
+                        reserve_usd=reserve_usd,
+                        limit_usd=budget_limit_usd,
+                    )
+                except BudgetExceededError as ex:
+                    tool._modern_fail(5, f'BUDGET STOP: {ex}')
+
+                try:
+                    resp = client.chat_completion(
+                        model=cloud_profile['model'],
+                        system_prompt=sys_prompt,
+                        user_payload=user_payload,
+                        max_tokens=max_out,
+                        temperature=cloud_profile['temperature'],
+                    )
+                except ProviderAuthOrModelError as ex:
+                    ledger.release(req_id)
+                    tool._modern_fail(2, f'CONFIGURATION ERROR: {ex}')
+                except ProviderUnavailableError as ex:
+                    # Unknown provider billing on timeout/disconnect -> retain reservation until reconciliation (FR-09, T14)
+                    ledger.hold_timeout(req_id)
+                    _append_jsonl(usage_path, {
+                        'request_id': req_id,
+                        'profile': 'cloud',
+                        'model': cloud_profile['model'],
+                        'stage': unit['kind'],
+                        'targets': len(selected),
+                        'input_tokens': 0,
+                        'cached_input_tokens': 0,
+                        'output_tokens': 0,
+                        'reserved_usd': format(reserve_usd, 'f'),
+                        'cost_usd': None,
+                        'estimated': True,
+                        'result': 'timeout_held',
+                    })
+                    tool._modern_fail(4, f'SERVER UNAVAILABLE (reservation held for reconciliation): {ex}')
+
+                cost_info = calculate_call_cost(
+                    resp['usage'],
+                    pricing,
+                    fallback_input_tokens=high_in,
+                    fallback_output_tokens=max(1, len(resp['content']) // 3),
+                )
+                ledger.settle(req_id, cost_info['cost_usd'])
+                _append_jsonl(usage_path, {
+                    'request_id': req_id,
+                    'profile': 'cloud',
+                    'model': cloud_profile['model'],
+                    'stage': unit['kind'],
+                    'targets': len(selected),
+                    'input_tokens': cost_info['usage']['input_tokens'],
+                    'cached_input_tokens': cost_info['usage']['cached_input_tokens'],
+                    'output_tokens': cost_info['usage']['output_tokens'],
+                    'latency_ms': resp['latency_ms'],
+                    'cost_usd': format(cost_info['cost_usd'], 'f'),
+                    'estimated': cost_info['estimated'],
+                    'result': resp['finish_reason'],
+                })
+
+                accepted, rejected = {}, {}
+                try:
+                    parsed_map = loads_strict_json(resp['content'], req_id)
+                    if not isinstance(parsed_map, dict) or any(k not in key_map for k in parsed_map):
+                        parsed_map = None
+                except (json.JSONDecodeError, ValueError):
+                    parsed_map = None
+
+                if parsed_map is None:
+                    for meta in key_map.values():
+                        idx = meta['idx']
+                        attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
+                        rejected[idx] = {**meta, 'translation': '', 'error': 'invalid_json'}
+                        if attempts_by_idx[idx] > max_repair_attempts:
+                            review_logged.add(idx)
+                else:
+                    for sk, meta in key_map.items():
+                        idx = meta['idx']
+                        val = parsed_map.get(sk)
+                        if not isinstance(val, str) or not val.strip():
+                            attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
+                            rejected[idx] = {**meta, 'translation': '', 'error': 'empty_translation'}
+                            if attempts_by_idx[idx] > max_repair_attempts:
+                                review_logged.add(idx)
+                            continue
+                        restored, m_errs = restore_text(val, meta['markers'])
+                        if m_errs or restored is None:
+                            attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
+                            rejected[idx] = {**meta, 'translation': val, 'error': ','.join(m_errs)}
+                            if attempts_by_idx[idx] > max_repair_attempts:
+                                review_logged.add(idx)
+                            continue
+                        rec_errs, rec_warns = tool._validate_record_translation(esps[idx], restored)
+                        if rec_errs:
+                            attempts_by_idx[idx] = attempts_by_idx.get(idx, 0) + 1
+                            rejected[idx] = {**meta, 'translation': restored, 'error': ','.join(rec_errs)}
+                            if attempts_by_idx[idx] > max_repair_attempts:
+                                review_logged.add(idx)
+                            continue
+                        accepted[idx] = {**meta, 'translation': restored, 'warnings': rec_warns}
+
+                state.record_task_submission(
+                    task_id=req_id,
+                    accepted=accepted,
+                    rejected=rejected,
+                    close_task=not rejected,
+                    response_sha256=_sha256_text(resp['content']),
+                )
+
+            validated_for_output = state.get_validated_records(output_rel)
+            if expected_indices and all(i in validated_for_output for i in expected_indices):
+                tool._write_json_atomic(work_dir / Path(output_rel), {str(i): validated_for_output[i] for i in expected_indices})
+
+        audit_report = None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, _, audit_report = tool.run_audit(work_dir)
+        except SystemExit:
+            audit_report = None
+        _write_summary_reports(
+            tool, work_dir, manifest,
+            model_id=cloud_profile['model'],
+            context_tokens=ctx_tokens,
+            context_source=f'cloud_config={ctx_tokens}',
+            structured_output=client.structured_output_supported,
+            audit_report=audit_report,
+        )
+        return {'requests': req_seq, 'model': cloud_profile['model'], 'skipped_server': False}
 
 
 def run_local_translation(

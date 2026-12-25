@@ -1191,12 +1191,12 @@ def _estimate_config(config_path: Path | None) -> dict:
         'quality': {'max_repair_attempts': 2, 'sample_percent': 5},
     }
     if config_path is not None:
+        from translator import cost as cost_mod
         try:
             loaded = json.loads(config_path.read_text(encoding='utf-8-sig'))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as ex:
             raise ValueError(f'Cannot read estimate config {config_path}: {ex}') from ex
-        if not isinstance(loaded, dict) or loaded.get('schema_version') != 1:
-            raise ValueError('Estimate config must be a JSON object with schema_version=1')
+        cost_mod.validate_config_schema(loaded)
         config.update(loaded)
 
     profiles = config.get('profiles')
@@ -2062,8 +2062,8 @@ def cmd_translate(args):
         msg = str(ex)
         _modern_fail(6 if 'INCOMPATIBLE WORK' in msg else 2, msg)
 
-    if mode not in ('agent', 'local'):
-        _modern_fail(2, f'CONFIGURATION ERROR: mode={mode} is not available in the local P1 release.')
+    if mode not in ('agent', 'local', 'cloud', 'hybrid'):
+        _modern_fail(2, f'CONFIGURATION ERROR: unsupported mode={mode!r}.')
     if config_path is not None and not config_path.is_file():
         _modern_fail(2, f'CONFIGURATION ERROR: config file not found: {config_path}')
     try:
@@ -2081,6 +2081,17 @@ def cmd_translate(args):
         _modern_fail(2, 'ARGUMENT ERROR: --max-cost-usd must be a non-negative decimal amount.')
     if max_cost is not None and (not max_cost.is_finite() or max_cost < 0):
         _modern_fail(2, 'ARGUMENT ERROR: --max-cost-usd must be a non-negative decimal amount.')
+
+    cloud_profile = None
+    effective_budget_limit = max_cost
+    if mode in ('cloud', 'hybrid'):
+        loaded_cfg = json.loads(config_path.read_text(encoding='utf-8-sig')) if config_path is not None else None
+        try:
+            cloud_profile, effective_budget_limit = pipeline.validate_cloud_mode_preflight(
+                mode, loaded_cfg, max_cost
+            )
+        except ValueError as ex:
+            _modern_fail(2, str(ex))
 
     profile_sha256 = _translation_profile_fingerprint(config_path, mode)
     db_path = Path(args.db).resolve()
@@ -2148,6 +2159,46 @@ def cmd_translate(args):
 
     if mode == 'local':
         try:
+            pipeline.run_local_translation(
+                sys.modules[__name__],
+                work_dir=work_dir,
+                mod_path=mod_path,
+                manifest=manifest,
+                settings=settings,
+                db_path=db_path,
+            )
+        except RuntimeError as ex:
+            msg = str(ex)
+            _modern_fail(6 if 'INCOMPATIBLE WORK' in msg else 3, msg)
+    elif mode == 'cloud':
+        try:
+            pipeline.run_cloud_translation(
+                sys.modules[__name__],
+                work_dir=work_dir,
+                mod_path=mod_path,
+                manifest=manifest,
+                cloud_profile=cloud_profile,
+                budget_limit_usd=effective_budget_limit,
+                settings=settings,
+                db_path=db_path,
+            )
+        except RuntimeError as ex:
+            msg = str(ex)
+            _modern_fail(6 if 'INCOMPATIBLE WORK' in msg else 3, msg)
+    elif mode == 'hybrid':
+        try:
+            # Hybrid: cloud handles complex book stages; local handles standard stages (P2.5, FR-09)
+            pipeline.run_cloud_translation(
+                sys.modules[__name__],
+                work_dir=work_dir,
+                mod_path=mod_path,
+                manifest=manifest,
+                cloud_profile=cloud_profile,
+                budget_limit_usd=effective_budget_limit,
+                settings=settings,
+                db_path=db_path,
+                stage_filter={'book'},
+            )
             pipeline.run_local_translation(
                 sys.modules[__name__],
                 work_dir=work_dir,

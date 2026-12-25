@@ -9,6 +9,23 @@
       "temperature": 0.2,
       "parallel": 1,
       "timeout_seconds": 300
+    },
+    "cloud": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1-mini",
+      "api_key_env": "OPENAI_API_KEY",
+      "context_tokens": 128000,
+      "max_output_tokens": 4096,
+      "temperature": 0.2,
+      "parallel": 1,
+      "timeout_seconds": 120,
+      "pricing": {
+        "input": "0.40",
+        "cached_input": "0.10",
+        "output": "1.60",
+        "fee_per_request_usd": "0",
+        "date": "2026-12-25"
+      }
     }
   },
   "budget": {

@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from translator.cost import normalize_provider_usage
 from translator.transport import loads_strict_json, protect_text, restore_text
 
 
@@ -48,8 +49,17 @@ class OpenAICompatClient:
         timeout_seconds: float = 300.0,
         max_http_retries: int = 2,
         local_only: bool = True,
+        api_key: str | None = None,
     ):
-        self.base_url = validate_local_base_url(base_url) if local_only else base_url.rstrip('/')
+        if local_only:
+            self.base_url = validate_local_base_url(base_url)
+            self._api_key = None
+        else:
+            parsed = urllib.parse.urlparse(base_url or '')
+            if parsed.scheme.lower() != 'https' or not parsed.hostname:
+                raise ProviderConfigError(f'Cloud base_url must use HTTPS, got: {base_url!r}')
+            self.base_url = base_url.rstrip('/')
+            self._api_key = api_key
         self.timeout_seconds = float(timeout_seconds)
         self.max_http_retries = int(max_http_retries)
         self.structured_output_supported = True
@@ -59,6 +69,8 @@ class OpenAICompatClient:
         url = self.base_url + path
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8') if payload is not None else None
         headers = {'Accept': 'application/json'}
+        if self._api_key:
+            headers['Authorization'] = f'Bearer {self._api_key}'
         if body is not None:
             headers['Content-Type'] = 'application/json'
 
@@ -181,15 +193,7 @@ class OpenAICompatClient:
         message = choice.get('message') if isinstance(choice, dict) else {}
         content = message.get('content') if isinstance(message, dict) else ''
         finish_reason = str(choice.get('finish_reason') or 'stop')
-        usage_raw = data.get('usage') if isinstance(data.get('usage'), dict) else {}
-        prompt_details = usage_raw.get('prompt_tokens_details') if isinstance(usage_raw.get('prompt_tokens_details'), dict) else {}
-        completion_details = usage_raw.get('completion_tokens_details') if isinstance(usage_raw.get('completion_tokens_details'), dict) else {}
-        usage = {
-            'input_tokens': int(usage_raw.get('prompt_tokens', usage_raw.get('input_tokens', 0)) or 0),
-            'cached_input_tokens': int(prompt_details.get('cached_tokens', usage_raw.get('cached_input_tokens', 0)) or 0),
-            'output_tokens': int(usage_raw.get('completion_tokens', usage_raw.get('output_tokens', 0)) or 0),
-            'reasoning_tokens': int(completion_details.get('reasoning_tokens', 0) or 0),
-        }
+        usage = normalize_provider_usage(data.get('usage') if isinstance(data.get('usage'), dict) else None)
         return {
             'content': content if isinstance(content, str) else '',
             'finish_reason': finish_reason,
