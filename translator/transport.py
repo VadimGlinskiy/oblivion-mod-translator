@@ -105,3 +105,88 @@ def loads_strict_json(raw_text: str, label: str = 'response') -> Any:
         return obj
 
     return json.loads(raw_text, object_pairs_hook=_no_dups)
+
+
+# ============================================================================
+# P3.6: Compact line transport (1|text) with reversible escaping (FR-06, T09)
+# ============================================================================
+def compact_allowed_for_kind(kind: str, targets: dict[str, str] | None = None) -> bool:
+    """Compact transport is disabled for books and HTML-heavy markup (FR-06)."""
+    if kind == 'book':
+        return False
+    if targets and any('<' in v and '>' in v for v in targets.values()):
+        return False
+    return True
+
+
+def escape_compact_value(text: str) -> str:
+    """Escape backslash, pipe, CR, and LF reversibly for `key|value` lines."""
+    return (
+        text
+        .replace('\\', '\\\\')
+        .replace('|', '\\|')
+        .replace('\r', '\\r')
+        .replace('\n', '\\n')
+    )
+
+
+def unescape_compact_value(encoded: str) -> str:
+    """Reverse `escape_compact_value`, raising ValueError on malformed escape sequences."""
+    out: list[str] = []
+    i = 0
+    n = len(encoded)
+    while i < n:
+        ch = encoded[i]
+        if ch == '\\':
+            if i + 1 >= n:
+                raise ValueError('dangling backslash in compact response')
+            nxt = encoded[i + 1]
+            if nxt == '\\':
+                out.append('\\')
+            elif nxt == '|':
+                out.append('|')
+            elif nxt == 'n':
+                out.append('\n')
+            elif nxt == 'r':
+                out.append('\r')
+            else:
+                raise ValueError(f'unsupported escape \\{nxt} in compact response')
+            i += 2
+        elif ch == '|':
+            raise ValueError('unescaped pipe separator inside compact value')
+        else:
+            out.append(ch)
+            i += 1
+    return ''.join(out)
+
+
+def encode_compact_targets(targets: dict[str, str]) -> str:
+    """Encode `{short_key: text}` into `key|escaped_text` lines."""
+    lines = []
+    for key, value in targets.items():
+        if not isinstance(key, str) or not key.isdecimal() or str(int(key)) != key:
+            raise ValueError(f'compact key must be a canonical numeric string, got {key!r}')
+        lines.append(f'{key}|{escape_compact_value(value)}')
+    return '\n'.join(lines)
+
+
+def decode_compact_response(raw_text: str, *, expected_keys: set[str] | None = None) -> dict[str, str]:
+    """Decode `key|escaped_text` response, rejecting missing keys, duplicates, and unknown keys."""
+    result: dict[str, str] = {}
+    for line_no, raw_line in enumerate(raw_text.splitlines(), 1):
+        line = raw_line.strip('\r')
+        if not line.strip():
+            continue
+        sep_idx = line.find('|')
+        if sep_idx <= 0:
+            raise ValueError(f'line {line_no}: missing required "<key>|" prefix')
+        key = line[:sep_idx].strip()
+        if not key.isdecimal() or str(int(key)) != key:
+            raise ValueError(f'line {line_no}: non-numeric key {key!r}')
+        if key in result:
+            raise ValueError(f'line {line_no}: duplicate compact key {key!r}')
+        if expected_keys is not None and key not in expected_keys:
+            raise ValueError(f'line {line_no}: unexpected compact key {key!r}')
+        val = unescape_compact_value(line[sep_idx + 1:])
+        result[key] = val
+    return result
