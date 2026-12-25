@@ -18,11 +18,9 @@
 2. **Подготовка (делает скрипт за пару секунд).** Скрипт делает резервную копию оригинала, выкидывает служебный код и мусор, сам подставляет готовые переводы ванильных имён/предметов/книг из официальной базы (и из прошлых твоих модов через `tm.sqlite`), убирает дубли и делит оставшийся текст на аккуратные пронумерованные пачки.
 3. **Словарь мода.** Сначала нейросеть переводит только короткую пачку с именами персонажей, названиями мест и предметов. Из этого скрипт собирает единый словарь мода, чтобы один и тот же персонаж или предмет везде назывался одинаково.
 4. **Короткие шпаргалки на каждую пачку.** Для каждого куска текста скрипт вырезает только те термины из словаря и официальной базы, которые реально встречаются в этом куске — нейросеть не перечитывает всю базу заново.
-5. **Перевод по кускам (можно прерываться).** Python выдаёт модели только одну короткую пачку за раз (с защитой HTML-тегов, `%%` и `%s`/`%d` маркерами `[[T0]]`/`[[P1]]`), сохраняет каждую принятую строку в `state/project.sqlite`, после журнала сам собирает `PLOT_SUMMARY.md` без вызовов модели и повторяет только битые ключи. Если сессия оборвётся, следующий запуск продолжит ровно с непринятых строк.
-6. **Проверка на ошибки.** В движке и файловой очереди маркеры тегов и спецификаторов (`%s`, `%d`, `%%`, HTML) проверяются автоматически по составу и порядку до восстановления. `eet_tool audit` дополнительно проверяет пропуски, HTML-теги книг, символы шрифта 1С, `cp1251`, пробелы перед `!`/`?`, статус 80 и эвристики обращений/рода.
-7. **Безопасная сборка обратно.** Если ошибок нет, скрипт автоматически меняет английские картинки-буквицы в книгах (`Book/fancy_font/...`) на русские буквицы 1С (`Book_rus/fancy_font/r_01..28.dds`, а для редких букв без текстуры убирает чужую латинскую картинку), подставляет все переводы во временный файл, перепроверяет целостность XML и публикует результат (не трогая служебные поля, BOM и CRLF). С `--output` собирается новая копия XML, а исходник остаётся нетронутым. Всем новым строчкам ставится статус `50` («На проверке», не зелёный `99`).
-
-`manifest.json` версии 1 хранит SHA-256 исходного `orig_backup.xml` и отдельно хеш итоговой копии (`output_xml_sha256` при `--output` или `applied_xml_sha256` при старом `apply`). Свежесть аудита проверяется по исходнику, картам `out/*.json` и `dups.json`. Старые manifest без версии и хешей остаются читаемыми.
+5. **Перевод по кускам (можно прерываться).** Скрипт выдаёт модели только одну короткую пачку за раз, прячет HTML-теги и подстановки (`%s`, `%d`, `%%`) за маркеры, чтобы модель их не сломала, и сохраняет каждую готовую строку в базу проекта. После перевода журнала скрипт сам собирает пересказ сюжета `PLOT_SUMMARY.md` (без лишних запросов к модели). Если сессия оборвётся, следующий запуск продолжит с того места, где остановился, и переделает только строки с ошибками.
+6. **Проверка на ошибки.** Скрипт проверяет, что ни один тег и ни один `%s`/`%d` не потерялись, нет пропусков, запрещённых символов шрифта 1С, ошибок `cp1251`, пробелов перед `!`/`?`, непроверенных строк со статусом `80`, лишнего «вы» и перепутанного пола игрока.
+7. **Безопасная сборка обратно.** Если ошибок нет, скрипт меняет английские картинки-буквицы в книгах (`Book/fancy_font/...`) на русские 1С (`Book_rus/fancy_font/r_01..28.dds`, а для редких букв без текстуры убирает чужую латинскую картинку), собирает XML через временный файл, перепроверяет, что не сломались теги, BOM и CRLF, и только потом сохраняет результат. С флагом `--output` создаётся отдельный файл, а исходник вообще не трогается. Всем новым строчкам ставится статус `50` («На проверке», никогда не зелёный `99`).
 
 ## Как пользоваться
 
@@ -50,9 +48,9 @@ C:\Users\ТВОЕ_ИМЯ\.agents\skills\oblivion-mod-translate\SKILL.md
 
 ### 3. Перевести мод
 
-Есть два основных способа — **через агента** (по умолчанию) или **автономно через локальную модель** (LM Studio / `llama-server`):
+Есть два способа — **через агента** (по умолчанию) или **через свою локальную модель** (например, в LM Studio, вообще без интернета):
 
-- **Через агента (`agent`, по умолчанию):** выгрузи `.esp` из ESP-ESM Translator в `.xml` и напиши агенту:
+- **Через агента:** выгрузи `.esp` из ESP-ESM Translator в `.xml` и напиши агенту:
 
 ```text
 Переведи мод для Oblivion по скиллу oblivion-mod-translate:
@@ -60,15 +58,15 @@ C:\Users\ТВОЕ_ИМЯ\.agents\skills\oblivion-mod-translate\SKILL.md
 Описание мода: [описание с Nexus или путь к README]
 ```
 
-Агент работает через файловую очередь `prepare` → `next-task` → `submit-task` → `progress --json` → `apply --output` и читает только по одной маленькой пачке за раз.
+Агент не читает весь мод целиком — скрипт выдаёт ему по одной короткой пачке (`next-task` → `submit-task`) и сам следит за прогрессом.
 
-- **Автономно через локальный сервер (`local`, без интернета и от окна 4096 токенов):** запусти модель в LM Studio (`http://127.0.0.1:1234/v1`) и выполни:
+- **Через локальную модель (LM Studio / `llama-server`):** запусти модель на `http://127.0.0.1:1234/v1` и выполни:
 
 ```powershell
-python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config "config.example.json" --output "D:\Projects\ESP\MyMod.ru.xml"
+python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config "config.example.json" --output "D:\Projects\ESP\MyMod_ru.xml"
 ```
 
-Переменная `$env:EET_TRANSLATOR_MODE = "local"` (или `"agent"`) задаёт режим по умолчанию, а явный `--mode` всегда главнее. При `--resume` сохраняется режим, в котором проект был начат.
+Скрипт сам подгоняет размер пачек под окно модели (работает даже от **4096 токенов**), сам дробит длинные книги и может продолжить с места обрыва по флагу `--resume`.
 
 Потом залей готовый `.xml` обратно в ESP-ESM Translator. Переведенные строки будут висеть со статусом `50` («На проверке») — можно спокойно пробежаться глазами и собрать `.esp`.
 
@@ -81,23 +79,23 @@ python eet_tool.py lookup "Champion of Cyrodiil" "Mundane Ring" "Blackwood Compa
 # Проверить XML, подставить ваниль 1С, убрать дубли и порезать на куски
 python eet_tool.py prepare "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 
-# Оценить план без обращения к модели; JSON-файл создаётся только с --report
-python eet_tool.py estimate "D:\Projects\ESP\MyMod.xml" --config config.json --report "estimate.json"
+# Посчитать объём и прогноз токенов до запуска (без сети и без создания папки work)
+python eet_tool.py estimate "D:\Projects\ESP\MyMod.xml" --config config.example.json --report "estimate.json"
 
-# Создать проект и перевести через локальный сервер (или продолжить после прерывания)
-python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config config.example.json --output "D:\Projects\ESP\MyMod.ru.xml"
-python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config config.example.json --resume --output "D:\Projects\ESP\MyMod.ru.xml"
+# Перевести через локальный сервер (или продолжить после обрыва с --resume)
+python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config config.example.json --output "D:\Projects\ESP\MyMod_ru.xml"
+python eet_tool.py translate "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --mode local --config config.example.json --resume --output "D:\Projects\ESP\MyMod_ru.xml"
 
-# Файловая очередь для агента (выдача одной короткой пачки и приём ответа вне out/)
+# Очередь заданий для агента (взять одну пачку и сдать ответ)
 python eet_tool.py next-task --work "work\MyMod"
 python eet_tool.py submit-task --work "work\MyMod" --task-id "<ID>" --response "work\MyMod\state\answer.json"
 
-# Посмотреть этап, готовые ключи, остаток, предупреждения и журнал расходов (текстом или компактным JSON)
+# Посмотреть прогресс, остаток и расходы (обычно, в JSON или по одной пачке)
 python eet_tool.py progress --work "work\MyMod"
 python eet_tool.py progress --work "work\MyMod" --json
 python eet_tool.py progress --work "work\MyMod" --chunk dial_01
 
-# Экспорт и импорт спорных строк для ручной вычитки
+# Выгрузить спорные строки на ручную правку и загрузить обратно
 python eet_tool.py export-review --work "work\MyMod" --output "work\MyMod\reports\review_edit.jsonl"
 python eet_tool.py import-review --work "work\MyMod" --input "work\MyMod\reports\review_edit.jsonl" --author "editor"
 
@@ -116,27 +114,21 @@ python eet_tool.py tm-import "D:\Projects\ESP\FinishedMod.xml"
 # Выгрузить из старого перевода только диалоги с "вы" (или "ты") в chunks\pronouns.txt для точечной правки
 python eet_tool.py extract-pronouns --work "work\MyMod" --mode vy
 
-# Проверить перевод и сохранить полный машиночитаемый аудит
+# Проверить перевод и сохранить отчёт аудита
 python eet_tool.py audit "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --report "work\MyMod\audit_report.json"
 
-# Собрать проверенный перевод в новый XML, не перезаписывая исходник
-python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --output "D:\Projects\ESP\MyMod.ru.xml"
+# Собрать перевод в новый XML (исходник не меняется, --force запрещён)
+python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod" --output "D:\Projects\ESP\MyMod_ru.xml"
 
-# Старый вариант apply без --output сохраняет поведение записи в исходный путь
+# Старый вариант: записать прямо поверх исходного XML
 python eet_tool.py apply "D:\Projects\ESP\MyMod.xml" --work "work\MyMod"
 ```
 
-`translate` принимает `--mode agent|local|cloud|hybrid`, `--config` (пример: [config.example.json](config.example.json)), `--resume`, `--output` и `--max-cost-usd`:
-- **Режим `agent` (по умолчанию):** файловая очередь `prepare` → `next-task` → `submit-task` → `progress --json` → `apply --output` (без сетевых вызовов, состояние в `work/<Mod>/state/project.sqlite`, релевантные 1С-термины подмешиваются из `glossary.json` и `bdd.sqlite`).
-- **Режим `local`:** автономный перевод через локальный OpenAI-совместимый сервер на `127.0.0.1` (LM Studio / `llama-server`), работает от окна `4096` токенов, защищает теги маркерами, сам дробит длинные книги, уменьшает пачку при `finish_reason=length` и собирает `PLOT_SUMMARY.md` на Python.
-- **Режимы `cloud` и `hybrid`:** включаются только явно при `budget.allow_cloud=true`, HTTPS-профиле `profiles.cloud`, ключе из переменной окружения, заданных `Decimal`-ставках и положительном лимите `max_cost_usd` (если заданы оба лимита — конфиг и `--max-cost-usd`, действует более строгий). Верхняя стоимость резервируется до каждого платного вызова; при тайм-ауте резерв удерживается до сверки.
-- **Дополнительная экономия (модули `translator/reuse.py`, `translator/transport.py`):** таблица происхождения TM (`tm_provenance`: черновики `STATUS=50` не попадают в доверенную память), безопасные fuzzy-подсказки, декларативные утверждённые шаблоны для предметов с русской плюрализацией (`1/2/5/11/21`), проектный локальный кэш ответов с повторной валидацией и `compact`-транспорт (`1|текст`) для простых строк.
-- **Выбор режима:** явный `--mode` имеет приоритет над переменной `EET_TRANSLATOR_MODE` (`agent` или `local`; при `--resume` сохраняется режим из `manifest.json`).
-- **Ручная вычитка:** `export-review --work <dir> --output <file.jsonl>` и `import-review --work <dir> --input <file.jsonl> --author <name>`.
-
-Для новых команд (`estimate`, `translate`, `progress`, `next-task`, `submit-task`, `export-review`, `import-review`, `apply --output`) коды завершения: `0` — успех (`WARN` не ломает код `0`); `2` — аргумент или конфигурация (включая `--force` с `--output`); `3` — данные, незавершённый перевод или обязательный `REVIEW`; `4` — сервер недоступен; `5` — остановка по бюджету; `6` — несовместимая рабочая папка или занятая блокировка. Старые команды сохраняют прежние коды.
-
-**Схемы, откат и тесты:** форматы зафиксированы в [manifest.schema.json](manifest.schema.json), [output_registry.schema.json](output_registry.schema.json) и [audit_report.schema.json](audit_report.schema.json). При `apply --output` исходный XML и `orig_backup.xml` остаются нетронутыми — для отката достаточно удалить новую копию и открыть исходник в EET4. Быстрые синтетические тесты (без GPU и сети): `python -m unittest discover -s tests -v`; тяжёлые прогоны по P0-фикстурам: `python -m unittest tests/local_p0_baselines.py -v`.
+**Ещё из полезного:**
+- **Облако и лимит денег:** `translate` поддерживает `--mode cloud` и `--mode hybrid` (книги в облако, остальное локально), но только если явно включено `allow_cloud: true` в [config.example.json](config.example.json), ключ лежит в переменной окружения, указаны тарифы и задан лимит (`--max-cost-usd`). Перед каждым платным запросом скрипт резервирует его максимальную цену — перерасхода не будет.
+- **Переключатель режима:** переменная `$env:EET_TRANSLATOR_MODE` (`agent` или `local`) задаёт режим по умолчанию, а явный `--mode` её перекрывает.
+- **Коды выхода:** `0` — готово (обычные предупреждения не мешают); `2` — ошибка в параметрах или конфиге; `3` — перевод не закончен или есть строки на вычитку; `4` — сервер недоступен; `5` — упёрлись в бюджет; `6` — папка `work` от другого файла или уже занята.
+- **Откат и тесты:** при сборке с `--output` исходный XML и `orig_backup.xml` остаются нетронутыми — чтобы откатиться, достаточно удалить новый файл. Автотесты без GPU и сети: `python -m unittest discover -s tests -v`.
 
 ## Тест на реальном моде
 
