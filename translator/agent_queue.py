@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -42,7 +43,7 @@ def build_base_rules(tool) -> str:
         f'EN->RU ({game_label}, {enc}). Переведи только targets; context только для чтения. '
         f'Сохрани смысл, числа, отрицания и все маркеры ([[T0]], [[P1]]) в том же порядке. '
         f'{glyph_clause}'
-        'Ответ: JSON {"task_id":"<id>","translations":{"1":"..."}}.'
+        'Ответ: JSON {"task_id":"<id>","dispatch_id":"<dispatch_id>","project_id":"<project_id>","translations":{"1":"..."}}.'
     )
 
 KIND_RULES = {
@@ -711,21 +712,60 @@ def build_progress_snapshot(
     return snapshot
 
 
-def _attach_inline_payload(
+def _serialize_stdout_with_inline_limit(
+    tool,
     resp: dict[str, Any],
-    payload: dict[str, Any],
     *,
+    payload_container: dict[str, Any] | None,
+    payload: dict[str, Any] | None,
     inline_mode: str,
     inline_max_bytes: int,
-) -> None:
-    if inline_mode not in ('auto', 'always'):
-        return
-    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    resp['inline_bytes'] = len(raw_bytes)
-    if inline_mode == 'always' or len(raw_bytes) <= inline_max_bytes:
-        resp['task_payload'] = payload
-    else:
-        resp['inline_omitted'] = True
+    work_dir: Path,
+    task_id: str,
+) -> str:
+    """Serialize final CLI stdout measuring ENTIRE UTF-8 bytes including trailing newline (P1.1)."""
+    if inline_mode == 'always':
+        if payload_container is not None and payload is not None:
+            payload_container['task_payload'] = payload
+        return json.dumps(resp, ensure_ascii=False, separators=(',', ':'))
+
+    if inline_mode == 'auto':
+        if payload_container is not None and payload is not None:
+            payload_container['task_payload'] = payload
+            payload_container.pop('inline_omitted', None)
+            cand = json.dumps(resp, ensure_ascii=False, separators=(',', ':'))
+            if len((cand + '\n').encode('utf-8')) <= inline_max_bytes:
+                return cand
+            payload_container.pop('task_payload', None)
+            payload_container['inline_omitted'] = True
+
+        cand2 = json.dumps(resp, ensure_ascii=False, separators=(',', ':'))
+        if len((cand2 + '\n').encode('utf-8')) <= inline_max_bytes:
+            return cand2
+
+        # Even without task_payload, details/warnings exceed inline_max_bytes -> spill full result to file
+        results_dir = work_dir / 'state' / 'results'
+        results_dir.mkdir(parents=True, exist_ok=True)
+        details_file = results_dir / f'{task_id}_result.json'
+        tool._write_json_atomic(details_file, resp)
+        compact: dict[str, Any] = {
+            'schema_version': resp.get('schema_version', 2),
+            'details_file': str(details_file),
+            'inline_omitted': True,
+        }
+        for k in ('state', 'task_id', 'dispatch_id', 'project_id', 'status', 'accepted', 'rejected', 'task_file'):
+            if k in resp:
+                compact[k] = resp[k]
+        if isinstance(resp.get('next_task'), dict):
+            nt = resp['next_task']
+            compact['next_task'] = {
+                k: nt[k]
+                for k in ('state', 'task_id', 'dispatch_id', 'project_id', 'task_file', 'inline_omitted')
+                if k in nt
+            }
+        return json.dumps(compact, ensure_ascii=False, separators=(',', ':'))
+
+    return json.dumps(resp, ensure_ascii=False, indent=2)
 
 
 def _append_review_jsonl(work_dir: Path, idx: int, esp, chunk: str, reason: str) -> None:
@@ -791,15 +831,18 @@ def _issue_next_task(
         }
 
     # Idempotency: return existing open task if still valid
+    project_id = state.get_meta().get('project_id', manifest['source_xml_sha256'][:16])
     open_task = state.get_open_task()
     if open_task is not None:
         task_path = Path(open_task['task_file'])
         if open_task['source_xml_sha256'] == manifest['source_xml_sha256'] and task_path.is_file():
             key_map = json.loads(open_task['key_map_json'])
             resp: dict[str, Any] = {
-                'schema_version': 1,
+                'schema_version': 2,
                 'state': 'ready',
                 'task_id': open_task['task_id'],
+                'project_id': project_id,
+                'source_xml_sha256': manifest['source_xml_sha256'],
                 'kind': open_task['kind'],
                 'chunk': open_task['chunk'],
                 'task_file': str(task_path),
@@ -810,10 +853,14 @@ def _issue_next_task(
                     'task_id': open_task['task_id'],
                 },
             }
+            if open_task.get('dispatch_id'):
+                resp['dispatch_id'] = open_task['dispatch_id']
+            first_meta = next(iter(key_map.values()), {}) if isinstance(key_map, dict) else {}
+            if isinstance(first_meta, dict) and isinstance(first_meta.get('book_part'), dict):
+                resp['part_index'] = int(first_meta['book_part']['part_idx'])
             if inline_mode in ('auto', 'always'):
                 try:
-                    existing_payload = json.loads(task_path.read_text(encoding='utf-8'))
-                    _attach_inline_payload(resp, existing_payload, inline_mode=inline_mode, inline_max_bytes=inline_max_bytes)
+                    resp['_inline_payload'] = json.loads(task_path.read_text(encoding='utf-8'))
                 except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                     resp['inline_omitted'] = True
             return resp
@@ -1158,6 +1205,18 @@ def _issue_next_task(
                 return _send_book_to_review('book_context_overflow')
 
     targets = payload['targets']
+    part_index_for_dispatch: int | None = None
+    if isinstance(payload.get('book_part'), dict):
+        part_index_for_dispatch = int(payload['book_part']['part_index'])
+    part_suffix = f'_p{part_index_for_dispatch}' if part_index_for_dispatch is not None else ''
+    dispatch_id = f"{project_id[:12]}_{manifest['source_xml_sha256'][:8]}_{uuid.uuid4().hex[:10]}{part_suffix}"
+    payload['schema_version'] = 2
+    payload['project_id'] = project_id
+    payload['source_xml_sha256'] = manifest['source_xml_sha256']
+    payload['dispatch_id'] = dispatch_id
+    if part_index_for_dispatch is not None:
+        payload['part_index'] = part_index_for_dispatch
+
     state.tasks_dir.mkdir(parents=True, exist_ok=True)
     task_file = state.tasks_dir / f'{task_id}.json'
 
@@ -1170,11 +1229,15 @@ def _issue_next_task(
         task_file=str(task_file),
         source_xml_sha256=manifest['source_xml_sha256'],
         key_map=key_map,
+        dispatch_id=dispatch_id,
     )
     resp = {
-        'schema_version': 1,
+        'schema_version': 2,
         'state': 'ready',
         'task_id': task_id,
+        'dispatch_id': dispatch_id,
+        'project_id': project_id,
+        'source_xml_sha256': manifest['source_xml_sha256'],
         'kind': next_unit['kind'],
         'chunk': next_unit['chunk'],
         'task_file': str(task_file),
@@ -1185,17 +1248,30 @@ def _issue_next_task(
             'task_id': task_id,
         },
     }
-    _attach_inline_payload(resp, payload, inline_mode=inline_mode, inline_max_bytes=inline_max_bytes)
+    if part_index_for_dispatch is not None:
+        resp['part_index'] = part_index_for_dispatch
+    if inline_mode in ('auto', 'always'):
+        resp['_inline_payload'] = payload
     return resp
 
 
 def cmd_next_task(tool, args) -> None:
     work_dir = Path(args.work).resolve()
+    inline_mode = str(getattr(args, 'inline', 'off') or 'off')
+    inline_max_bytes = max(128, int(getattr(args, 'inline_max_bytes', 8192) or 8192))
     resp = _issue_next_task(tool, work_dir, args)
-    if 'task_payload' in resp:
-        print(json.dumps(resp, ensure_ascii=False, separators=(',', ':')))
-    else:
-        print(json.dumps(resp, ensure_ascii=False, indent=2))
+    payload = resp.pop('_inline_payload', None)
+    out = _serialize_stdout_with_inline_limit(
+        tool,
+        resp,
+        payload_container=resp,
+        payload=payload,
+        inline_mode=inline_mode,
+        inline_max_bytes=inline_max_bytes,
+        work_dir=work_dir,
+        task_id=str(resp.get('task_id') or 'next_task'),
+    )
+    print(out)
 
 
 def _ensure_derived_outputs(
@@ -1313,22 +1389,77 @@ def reconcile_completed_outputs(
     return {'recovered': recovered, 'conflicts': conflicts}
 
 
-def _extract_response_translations(tool, raw_response: Any, expected_task_id: str) -> dict[str, Any]:
-    """Support both flat {"1": "..."} and envelope {"task_id": "...", "translations": {"1": "..."}}."""
+def _extract_response_translations(
+    tool,
+    raw_response: Any,
+    expected_task_id: str,
+    *,
+    expected_dispatch_id: str | None = None,
+    expected_project_id: str | None = None,
+    expected_source_sha: str | None = None,
+    expected_part_index: int | None = None,
+) -> dict[str, Any]:
+    """Validate response envelope binding (P0.3) while keeping legacy format for pre-P0.3 tasks (dispatch_id=None)."""
     if not isinstance(raw_response, dict):
         tool._modern_fail(3, 'INVALID RESPONSE: response must be a JSON object mapping target keys to strings')
-    if 'translations' in raw_response and isinstance(raw_response.get('translations'), dict):
+
+    is_envelope = 'translations' in raw_response and isinstance(raw_response.get('translations'), dict)
+    allowed_env_keys = {'task_id', 'task', 'dispatch_id', 'project_id', 'source_xml_sha256', 'part_index', 'translations'}
+
+    if is_envelope:
+        extra_env = set(raw_response.keys()) - allowed_env_keys
+        if extra_env:
+            tool._modern_fail(3, f'INVALID RESPONSE: unexpected envelope key(s): {", ".join(sorted(extra_env))}')
         declared_id = raw_response.get('task_id') or raw_response.get('task')
         if declared_id is not None and str(declared_id) != expected_task_id:
             tool._modern_fail(
                 3,
                 f'TASK MISMATCH: response declares task_id {declared_id!r}, expected {expected_task_id!r}',
             )
-        extra_env = set(raw_response.keys()) - {'task_id', 'task', 'translations'}
-        if extra_env:
-            tool._modern_fail(3, f'INVALID RESPONSE: unexpected envelope key(s): {", ".join(sorted(extra_env))}')
+        if expected_dispatch_id is not None:
+            declared_dispatch = raw_response.get('dispatch_id')
+            declared_project = raw_response.get('project_id')
+            declared_sha = raw_response.get('source_xml_sha256')
+            if declared_id is None and declared_dispatch is None:
+                tool._modern_fail(
+                    3,
+                    'TASK MISMATCH: response must declare task_id and dispatch_id for newly issued tasks',
+                )
+            if declared_dispatch is not None and str(declared_dispatch) != expected_dispatch_id:
+                tool._modern_fail(
+                    3,
+                    f'TASK MISMATCH: response declares dispatch_id {declared_dispatch!r}, expected {expected_dispatch_id!r}',
+                )
+            if declared_dispatch is None:
+                tool._modern_fail(
+                    3,
+                    f'TASK MISMATCH: response missing required dispatch_id (expected {expected_dispatch_id!r})',
+                )
+            if declared_project is not None and expected_project_id and str(declared_project) != expected_project_id:
+                tool._modern_fail(
+                    3,
+                    f'PROJECT MISMATCH: response declares project_id {declared_project!r}, expected {expected_project_id!r}',
+                )
+            if declared_sha is not None and expected_source_sha and str(declared_sha) != expected_source_sha:
+                tool._modern_fail(
+                    3,
+                    f'SOURCE MISMATCH: response declares source_xml_sha256 {declared_sha!r}, expected {expected_source_sha!r}',
+                )
+            if expected_part_index is not None:
+                declared_part = raw_response.get('part_index')
+                if declared_part is not None and int(declared_part) != expected_part_index:
+                    tool._modern_fail(
+                        3,
+                        f'BOOK PART MISMATCH: response declares part_index {declared_part!r}, expected {expected_part_index!r}',
+                    )
         return raw_response['translations']
-    # Flat format: check if caller accidentally included mismatched task_id metadata
+
+    # Non-envelope (flat) format: allowed ONLY for legacy tasks issued before P0.3 (dispatch_id is None)
+    if expected_dispatch_id is not None:
+        tool._modern_fail(
+            3,
+            f'TASK MISMATCH: newly issued task {expected_task_id!r} requires JSON envelope with task_id and dispatch_id',
+        )
     if 'task_id' in raw_response and str(raw_response['task_id']) != expected_task_id:
         tool._modern_fail(
             3,
@@ -1410,21 +1541,50 @@ def cmd_submit_task(tool, args) -> None:
         })
         return
 
-    raw_response = _extract_response_translations(tool, raw_obj, args.task_id)
+    km_for_check: dict[str, dict[str, Any]] = json.loads(task['key_map_json'])
+    first_km = next(iter(km_for_check.values()), {}) if isinstance(km_for_check, dict) else {}
+    expected_part_idx = (
+        int(first_km['book_part']['part_idx'])
+        if isinstance(first_km, dict) and isinstance(first_km.get('book_part'), dict)
+        else None
+    )
+    expected_project_id = state.get_meta().get('project_id', manifest['source_xml_sha256'][:16])
+    raw_response = _extract_response_translations(
+        tool,
+        raw_obj,
+        args.task_id,
+        expected_dispatch_id=task.get('dispatch_id'),
+        expected_project_id=expected_project_id,
+        expected_source_sha=manifest['source_xml_sha256'],
+        expected_part_index=expected_part_idx,
+    )
 
     canonical_sha = hashlib.sha256(
         json.dumps(raw_response, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
     ).hexdigest()
 
     def _emit_submit_result(res: dict[str, Any]) -> None:
+        inline_mode = str(getattr(args, 'inline', 'off') or 'off')
+        inline_max_bytes = max(128, int(getattr(args, 'inline_max_bytes', 8192) or 8192))
+        nt_payload = None
+        nt_container = None
         if want_next:
             nt_res = _issue_next_task(tool, work_dir, args, loaded=loaded)
+            nt_payload = nt_res.pop('_inline_payload', None)
+            nt_container = nt_res
             res['next_task'] = nt_res
             res['next_action'] = nt_res.get('next_action', res.get('next_action'))
-        if want_next and isinstance(res.get('next_task'), dict) and 'task_payload' in res['next_task']:
-            print(json.dumps(res, ensure_ascii=False, separators=(',', ':')))
-        else:
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+        out = _serialize_stdout_with_inline_limit(
+            tool,
+            res,
+            payload_container=nt_container,
+            payload=nt_payload,
+            inline_mode=inline_mode if want_next else 'off',
+            inline_max_bytes=inline_max_bytes,
+            work_dir=work_dir,
+            task_id=str(args.task_id),
+        )
+        print(out)
 
     key_map: dict[str, dict[str, Any]] = json.loads(task['key_map_json'])
     output_rel = task['output_rel']

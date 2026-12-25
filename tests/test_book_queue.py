@@ -122,7 +122,19 @@ class P01BookQueueTests(unittest.TestCase):
                 ru_seg = src_seg.replace("Chapter", "Глава").replace("Chronicle of Anvil", "Хроника Анвила").replace("by Maro", "Маро").replace("he first chapter opens in winter.", "Первая глава начинается зимой.")
                 ru_seg = ru_seg.replace(para, "Древняя хроника Анвила описывает шторм у Золотого берега. Фонари гавани горели до рассвета. Капитан Маро берег судовой журнал.")
                 ans = root / f"ans_{step}.json"
-                ans.write_text(json.dumps({"task_id": nt["task_id"], "translations": {"1": ru_seg}}, ensure_ascii=False), encoding="utf-8")
+                ans.write_text(
+                    json.dumps(
+                        {
+                            "task_id": nt["task_id"],
+                            "dispatch_id": nt["dispatch_id"],
+                            "project_id": nt["project_id"],
+                            "part_index": bp["part_index"],
+                            "translations": {"1": ru_seg},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
                 sub = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt["task_id"], "--response", str(ans)).stdout)
                 self.assertEqual(sub["status"], "closed")
 

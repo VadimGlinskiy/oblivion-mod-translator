@@ -292,7 +292,13 @@ class LocalEngineTests(unittest.TestCase):
                 task = json.loads(Path(nt["task_file"]).read_text(encoding="utf-8"))
                 content, _ = srv._default_translate({"messages": [{"role": "user", "content": json.dumps({"targets": task["targets"]})}]})
                 ans = root / "ans.json"
-                ans.write_text(content, encoding="utf-8")
+                ans_obj = {
+                    "task_id": nt["task_id"],
+                    "dispatch_id": nt["dispatch_id"],
+                    "project_id": nt["project_id"],
+                    "translations": json.loads(content),
+                }
+                ans.write_text(json.dumps(ans_obj, ensure_ascii=False), encoding="utf-8")
                 sub = run_cli("submit-task", "--work", str(work_agent), "--task-id", nt["task_id"], "--response", str(ans))
                 self.assertEqual(sub.returncode, 0, sub.stderr)
             app = run_cli("apply", str(mod_path), "--work", str(work_agent), "--output", str(out_agent))

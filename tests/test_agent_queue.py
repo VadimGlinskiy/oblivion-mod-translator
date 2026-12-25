@@ -139,7 +139,7 @@ class AgentQueueTests(unittest.TestCase):
             self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt1["task_id"], "--response", str(ans1)).returncode, 3)
 
             # 5) Valid submit for entity -> closes task, publishes out/ent_01.json, auto-builds glossary.json
-            ans1.write_text(json.dumps({"1": "Железный шлем"}, ensure_ascii=False), encoding="utf-8")
+            ans1.write_text(json.dumps({"task_id": nt1["task_id"], "dispatch_id": nt1["dispatch_id"], "project_id": nt1["project_id"], "translations": {"1": "Железный шлем"}}, ensure_ascii=False), encoding="utf-8")
             sub1 = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt1["task_id"], "--response", str(ans1)).stdout)
             self.assertEqual(sub1["status"], "closed")
             self.assertEqual(sub1["accepted"], 1)
@@ -152,7 +152,7 @@ class AgentQueueTests(unittest.TestCase):
             self.assertEqual(json.loads(sub1_rep.stdout)["status"], "already_closed")
 
             ans1_diff = root / "ans1_diff.json"
-            ans1_diff.write_text(json.dumps({"1": "Другой шлем"}, ensure_ascii=False), encoding="utf-8")
+            ans1_diff.write_text(json.dumps({"task_id": nt1["task_id"], "dispatch_id": nt1["dispatch_id"], "project_id": nt1["project_id"], "translations": {"1": "Другой шлем"}}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt1["task_id"], "--response", str(ans1_diff)).returncode, 3)
 
             # 7) Next task is book with protected markers -> submit broken marker first -> rejected & retried!
@@ -162,7 +162,7 @@ class AgentQueueTests(unittest.TestCase):
             self.assertIn("[[T0]]", task2["targets"]["1"])
             self.assertIn("[[P1]]", task2["targets"]["1"])
             ans2_bad = root / "ans2_bad.json"
-            ans2_bad.write_text(json.dumps({"1": "[[T0]]Привет![[T2]]"}, ensure_ascii=False), encoding="utf-8")
+            ans2_bad.write_text(json.dumps({"task_id": nt2["task_id"], "dispatch_id": nt2["dispatch_id"], "project_id": nt2["project_id"], "translations": {"1": "[[T0]]Привет![[T2]]"}}, ensure_ascii=False), encoding="utf-8")
             sub2_bad = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt2["task_id"], "--response", str(ans2_bad)).stdout)
             self.assertEqual(sub2_bad["status"], "partial")
             self.assertEqual(sub2_bad["rejected"], 1)
@@ -173,7 +173,7 @@ class AgentQueueTests(unittest.TestCase):
             task2_retry = json.loads(Path(nt2_retry["task_file"]).read_text(encoding="utf-8"))
             self.assertIn("repair_feedback", task2_retry)
             ans2_ok = root / "ans2_ok.json"
-            ans2_ok.write_text(json.dumps({"1": "[[T0]]Привет, [[P1]]![[T2]]"}, ensure_ascii=False), encoding="utf-8")
+            ans2_ok.write_text(json.dumps({"task_id": nt2_retry["task_id"], "dispatch_id": nt2_retry["dispatch_id"], "project_id": nt2_retry["project_id"], "translations": {"1": "[[T0]]Привет, [[P1]]![[T2]]"}}, ensure_ascii=False), encoding="utf-8")
             sub2_ok = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt2_retry["task_id"], "--response", str(ans2_ok)).stdout)
             self.assertEqual(sub2_ok["status"], "closed")
             self.assertTrue(sub2_ok["output_published"])
@@ -187,7 +187,7 @@ class AgentQueueTests(unittest.TestCase):
             self.assertIn("Scene A header", task3_raw)
             self.assertNotIn("Scene B secret header", task3_raw)
             ans3 = root / "ans3.json"
-            ans3.write_text(json.dumps({"1": "Найди Железный шлем."}, ensure_ascii=False), encoding="utf-8")
+            ans3.write_text(json.dumps({"task_id": nt3["task_id"], "dispatch_id": nt3["dispatch_id"], "project_id": nt3["project_id"], "translations": {"1": "Найди Железный шлем."}}, ensure_ascii=False), encoding="utf-8")
             sub3 = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt3["task_id"], "--response", str(ans3)).stdout)
             self.assertEqual(sub3["status"], "closed")
 
@@ -195,7 +195,7 @@ class AgentQueueTests(unittest.TestCase):
             nt4 = json.loads(run_cli("next-task", "--work", str(work)).stdout)
             self.assertEqual(nt4["kind"], "dialogue")
             ans4 = root / "ans4.json"
-            ans4.write_text(json.dumps({"1": "Реплика из другой сцены."}, ensure_ascii=False), encoding="utf-8")
+            ans4.write_text(json.dumps({"task_id": nt4["task_id"], "dispatch_id": nt4["dispatch_id"], "project_id": nt4["project_id"], "translations": {"1": "Реплика из другой сцены."}}, ensure_ascii=False), encoding="utf-8")
             sub4 = json.loads(run_cli("submit-task", "--work", str(work), "--task-id", nt4["task_id"], "--response", str(ans4)).stdout)
             self.assertEqual(sub4["status"], "closed")
             self.assertTrue(sub4["output_published"])
@@ -286,7 +286,7 @@ class AgentQueueTests(unittest.TestCase):
             # 1) Entity (quest title)
             nt_ent = json.loads(run_cli("next-task", "--work", str(work), "--db", str(db_path)).stdout)
             ans = root / "ans.json"
-            ans.write_text(json.dumps({"1": "Утраченный ключ"}, ensure_ascii=False), encoding="utf-8")
+            ans.write_text(json.dumps({"task_id": nt_ent["task_id"], "dispatch_id": nt_ent["dispatch_id"], "project_id": nt_ent["project_id"], "translations": {"1": "Утраченный ключ"}}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt_ent["task_id"], "--response", str(ans)).returncode, 0)
 
             # 2) Quest stage 2 -> context must include quest_title and previous_stages (stage 1)
@@ -295,7 +295,7 @@ class AgentQueueTests(unittest.TestCase):
             q_ctx = next(c for c in task_q["context"] if c["role"] == "quest_context")
             self.assertEqual(q_ctx["quest_title"], "Утраченный ключ")
             self.assertEqual(q_ctx["previous_stages"], ["Этап 1: состоялся разговор со стражником."])
-            ans.write_text(json.dumps({"1": "Этап 2: осмотреть погреб."}, ensure_ascii=False), encoding="utf-8")
+            ans.write_text(json.dumps({"task_id": nt_q["task_id"], "dispatch_id": nt_q["dispatch_id"], "project_id": nt_q["project_id"], "translations": {"1": "Этап 2: осмотреть погреб."}}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt_q["task_id"], "--response", str(ans)).returncode, 0)
 
             # 3) Book -> context must include 1c_book_ref
@@ -303,7 +303,7 @@ class AgentQueueTests(unittest.TestCase):
             task_b = json.loads(Path(nt_b["task_file"]).read_text(encoding="utf-8"))
             b_ctx = next(c for c in task_b["context"] if c["role"] == "1c_book_ref")
             self.assertIn("ванильный текст книги 1С", b_ctx["ru_1c"])
-            ans.write_text(json.dumps({"1": "Достаточно длинный ванильный текст книги 1С с правкой."}, ensure_ascii=False), encoding="utf-8")
+            ans.write_text(json.dumps({"task_id": nt_b["task_id"], "dispatch_id": nt_b["dispatch_id"], "project_id": nt_b["project_id"], "translations": {"1": "Достаточно длинный ванильный текст книги 1С с правкой."}}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(run_cli("submit-task", "--work", str(work), "--task-id", nt_b["task_id"], "--response", str(ans)).returncode, 0)
 
             # 4) Dialogue -> context must include quest_plot_summary AND target_meta must include sctx
