@@ -8,6 +8,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from translator.book_split import (
+    detect_unsplitable_literary_form,
+    extract_book_metadata,
+    head_sentences,
+    split_book_prose,
+    tail_sentences,
+)
 from translator.state import ProjectState
 from translator.transport import (
     detect_transport_corruption,
@@ -714,6 +721,32 @@ def _attach_inline_payload(
         resp['inline_omitted'] = True
 
 
+def _append_review_jsonl(work_dir: Path, idx: int, esp, chunk: str, reason: str) -> None:
+    review_path = work_dir / 'reports' / 'review.jsonl'
+    review_path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        'idx': idx,
+        'chunk': chunk,
+        'grup': esp.findtext('GRUP') or '',
+        'champ': esp.findtext('CHAMP') or '',
+        'edid': esp.findtext('EDID') or '',
+        'status': 'review',
+        'reason': reason,
+    }
+    with review_path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+
+def _book_title_for_idx(esps: list, idx: int) -> str:
+    target_id = esps[idx].findtext('ID') or ''
+    if not target_id:
+        return ''
+    for e in esps:
+        if (e.findtext('GRUP') or '') == 'BOOK' and (e.findtext('CHAMP') or '') == 'FULL' and (e.findtext('ID') or '') == target_id:
+            return (e.findtext('ORIGINAL') or '').strip()
+    return ''
+
+
 def _issue_next_task(
     tool,
     work_dir: Path,
@@ -779,46 +812,55 @@ def _issue_next_task(
             return resp
 
     valid_merged, _, _ = _get_validated_map(tool, work_dir, esps, registry, state)
+    review_records = state.get_review_records()
     units = _ordered_work_units(manifest, registry)
-    next_unit = None
-    remaining: list[int] = []
-    for unit in units:
-        rem = [idx for idx in unit['expected_indices'] if idx not in valid_merged]
-        if rem:
-            next_unit = unit
-            remaining = rem
-            break
 
-    if next_unit is None:
-        if snapshot['review_count'] > 0:
+    while True:
+        next_unit = None
+        remaining: list[int] = []
+        for unit in units:
+            rem = [idx for idx in unit['expected_indices'] if idx not in valid_merged and idx not in review_records]
+            if rem:
+                next_unit = unit
+                remaining = rem
+                break
+
+        if next_unit is None:
+            cur_reviews = len(review_records) + snapshot['review_count']
+            if cur_reviews > 0:
+                return {
+                    'schema_version': 1,
+                    'state': 'review',
+                    'review_count': max(len(review_records), snapshot['review_count']),
+                    'stop_reason': 'mandatory_review_pending',
+                    'next_action': {
+                        'action': 'review',
+                        'work': str(work_dir),
+                        'review_file': str(work_dir / 'reports' / 'review.jsonl'),
+                    },
+                }
             return {
                 'schema_version': 1,
-                'state': 'review',
-                'review_count': snapshot['review_count'],
-                'stop_reason': 'mandatory_review_pending',
+                'state': 'complete',
                 'next_action': snapshot['next_action'],
             }
-        return {
-            'schema_version': 1,
-            'state': 'complete',
-            'next_action': snapshot['next_action'],
-        }
 
-    q_settings = _resolve_queue_settings(tool, work_dir, args, next_unit['kind'])
-    context_tokens = q_settings['context_tokens']
-    max_rows = q_settings['max_rows']
-    pack_scenes = q_settings['pack_scenes']
+        q_settings = _resolve_queue_settings(tool, work_dir, args, next_unit['kind'])
+        context_tokens = q_settings['context_tokens']
+        max_rows = q_settings['max_rows']
+        pack_scenes = q_settings['pack_scenes']
 
-    selected, base_context = _pack_next_batch(
-        tool,
-        next_unit,
-        remaining,
-        esps,
-        context_tokens=context_tokens,
-        max_rows=max_rows,
-        pack_scenes=pack_scenes,
-        valid_merged=valid_merged,
-    )
+        selected, base_context = _pack_next_batch(
+            tool,
+            next_unit,
+            remaining,
+            esps,
+            context_tokens=context_tokens,
+            max_rows=max_rows,
+            pack_scenes=pack_scenes,
+            valid_merged=valid_merged,
+        )
+        break
 
     cfg = tool._estimate_config(None)
     cfg['context_tokens'] = context_tokens
@@ -960,6 +1002,153 @@ def _issue_next_task(
             if c.get('role') != 'scene_header' or not c.get('edid') or c.get('edid') in sel_edids
         ]
         payload, key_map = _assemble_payload(selected, base_context)
+
+    # P0.1: Check single-record book against full window budget (4096 / 8192); split safely if oversized.
+    if next_unit['kind'] == 'book' and len(selected) == 1:
+        b_idx = selected[0]
+        b_orig = esps[b_idx].findtext('ORIGINAL') or ''
+        b_sha = _sha256_text(b_orig)
+        saved_parts = state.get_book_parts(b_idx, b_sha)
+        serialized_single = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        _, single_in = tool._token_bounds(serialized_single)
+        single_out = tool._output_token_estimate(b_orig, upper=True)
+        needs_split = bool(saved_parts) or single_in > final_in_budget or single_out > eff_out
+
+        if needs_split:
+            def _send_book_to_review(reason: str) -> dict[str, Any]:
+                state.mark_record_review(
+                    idx=b_idx,
+                    chunk=next_unit['chunk'],
+                    output_rel=next_unit['output_rel'],
+                    orig_sha256=b_sha,
+                    reason=reason,
+                )
+                _append_review_jsonl(work_dir, b_idx, esps[b_idx], next_unit['chunk'], reason)
+                # Try next unit/record instead of looping; if none left, return review state.
+                return _issue_next_task(tool, work_dir, args, loaded=loaded)
+
+            if not saved_parts:
+                verse_reason = detect_unsplitable_literary_form(b_orig)
+                if verse_reason is not None:
+                    return _send_book_to_review(verse_reason)
+
+                b_masked, b_markers = protect_text(b_orig)
+                b_title = _book_title_for_idx(esps, b_idx)
+                b_meta = extract_book_metadata(b_orig, title=b_title)
+                # Estimate safe char budget per part accounting for rules, terms, continuity context, and output reserve
+                base_overhead = max(350, single_in - tool._token_bounds(b_masked)[1] + 220)
+                avail_in_tok = max(180, final_in_budget - base_overhead)
+                avail_out_tok = max(180, int(eff_out * 0.72))
+                # Conservative ~2.6 chars per token for English input / Russian output expansion
+                part_max_chars = max(240, min(int(avail_in_tok * 2.6), int(avail_out_tok * 2.2)))
+
+                parts = split_book_prose(b_masked, b_markers, max_chars=part_max_chars)
+                if parts is None or len(parts) < 2:
+                    return _send_book_to_review('book_no_safe_boundary' if parts is None else 'book_context_overflow')
+                state.save_book_parts(
+                    idx=b_idx,
+                    orig_sha256=b_sha,
+                    all_markers=b_markers,
+                    book_meta=b_meta,
+                    parts=parts,
+                )
+                saved_parts = state.get_book_parts(b_idx, b_sha)
+
+            # Pick first unaccepted part (pending or stale)
+            cur_part = next((p for p in saved_parts if p['status'] != 'accepted'), None)
+            if cur_part is None:
+                cur_part = saved_parts[0]
+            p_idx = int(cur_part['part_idx'])
+            total_parts = int(cur_part['total_parts'])
+            b_meta = cur_part['book_meta']
+
+            def _build_part_payload(tail_chars: int, head_chars: int) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+                part_ctx: list[dict[str, Any]] = []
+                # Reuse existing plot_notes / 1c_refs without generating new summaries
+                for crow in payload.get('context', []):
+                    if crow.get('role') in ('plot_notes', 'book_1c_ref'):
+                        part_ctx.append(crow)
+                if p_idx > 0 and tail_chars > 0:
+                    prev_p = saved_parts[p_idx - 1]
+                    prev_orig_tail = tail_sentences(prev_p['masked'], count=2, max_chars=tail_chars)
+                    prev_tr_tail = tail_sentences(prev_p.get('translation') or '', count=2, max_chars=tail_chars)
+                    if prev_orig_tail or prev_tr_tail:
+                        part_ctx.append({
+                            'role': 'previous_part_tail',
+                            'read_only': True,
+                            'part_number': p_idx,
+                            'orig': prev_orig_tail,
+                            'translation': prev_tr_tail,
+                        })
+                if p_idx + 1 < total_parts and head_chars > 0:
+                    nxt_p = saved_parts[p_idx + 1]
+                    nxt_head = head_sentences(nxt_p['masked'], count=2, max_chars=head_chars)
+                    if nxt_head:
+                        part_ctx.append({
+                            'role': 'next_part_head',
+                            'read_only': True,
+                            'part_number': p_idx + 2,
+                            'orig': nxt_head,
+                        })
+
+                p_terms = _select_relevant_terms(tool, work_dir, cur_part['masked'], db_path=db_path)
+                bp_info: dict[str, Any] = {
+                    'part_index': p_idx,
+                    'part_number': p_idx + 1,
+                    'total_parts': total_parts,
+                    'open_tags': cur_part['open_tags'],
+                    **b_meta,
+                }
+                if cur_part.get('boundary_note'):
+                    bp_info['boundary_note'] = cur_part['boundary_note']
+                if cur_part['status'] == 'stale':
+                    bp_info['recheck_after_earlier_edit'] = True
+
+                pl_part: dict[str, Any] = {
+                    'schema_version': 1,
+                    'task_id': task_id,
+                    'kind': 'book',
+                    'chunk': next_unit['chunk'],
+                    'book_part': bp_info,
+                    'rules': (
+                        build_base_rules(tool) + ' ' + KIND_RULES.get('book', '')
+                        + ' Переведи только targets (часть книги); previous_part_tail и next_part_head только для чтения и не дублируются.'
+                    ),
+                    'default_meta': {'grup': 'BOOK', 'champ': 'DESC'},
+                }
+                if p_terms:
+                    pl_part['terms'] = p_terms
+                if part_ctx:
+                    pl_part['context'] = part_ctx
+                pl_part['targets'] = {'1': cur_part['masked']}
+                km_part = {
+                    '1': {
+                        'idx': b_idx,
+                        'orig_sha256': b_sha,
+                        'markers': cur_part['part_markers'],
+                        'chunk': next_unit['chunk'],
+                        'output_rel': next_unit['output_rel'],
+                        'book_part': {
+                            'part_idx': p_idx,
+                            'total_parts': total_parts,
+                            'part_markers': cur_part['part_markers'],
+                        },
+                    }
+                }
+                return pl_part, km_part
+
+            fitted = False
+            for t_c, h_c in ((320, 260), (180, 140), (0, 0)):
+                cand_pl, cand_km = _build_part_payload(t_c, h_c)
+                ser_cand = json.dumps(cand_pl, ensure_ascii=False, separators=(',', ':'))
+                _, c_in = tool._token_bounds(ser_cand)
+                c_out = tool._output_token_estimate(cur_part['masked'], upper=True)
+                if c_in <= final_in_budget and c_out <= eff_out:
+                    payload, key_map = cand_pl, cand_km
+                    fitted = True
+                    break
+            if not fitted:
+                return _send_book_to_review('book_context_overflow')
 
     targets = payload['targets']
     state.tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -1112,6 +1301,48 @@ def cmd_submit_task(tool, args) -> None:
         raw_obj = loads_strict_json(response_path.read_text(encoding='utf-8-sig'), str(response_path))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as ex:
         tool._modern_fail(3, f'INVALID RESPONSE: {ex}')
+    # P0.1d: Allow agent to explicitly request human review for unsplitable / whole-text-dependent books
+    if isinstance(raw_obj, dict) and raw_obj.get('request_review') is True:
+        reason = str(raw_obj.get('reason') or 'agent_requested_review').strip()[:200]
+        km_rev: dict[str, dict[str, Any]] = json.loads(task['key_map_json'])
+        rev_indices: list[int] = []
+        for meta in km_rev.values():
+            r_idx = int(meta['idx'])
+            if r_idx not in rev_indices:
+                rev_indices.append(r_idx)
+                state.mark_record_review(
+                    idx=r_idx,
+                    chunk=meta['chunk'],
+                    output_rel=meta['output_rel'],
+                    orig_sha256=meta['orig_sha256'],
+                    reason=reason,
+                )
+                state.clear_book_parts(r_idx)
+                _append_review_jsonl(work_dir, r_idx, esps[r_idx], meta['chunk'], reason)
+        rev_sha = hashlib.sha256(
+            json.dumps({'request_review': True, 'reason': reason}, ensure_ascii=False, sort_keys=True).encode('utf-8')
+        ).hexdigest()
+        state.record_task_submission(
+            task_id=args.task_id,
+            accepted={},
+            rejected={},
+            close_task=True,
+            response_sha256=rev_sha,
+        )
+        snapshot = build_progress_snapshot(tool, work_dir, loaded=loaded)
+        _emit_submit_result({
+            'schema_version': 1,
+            'task_id': args.task_id,
+            'status': 'review_requested',
+            'review_indices': rev_indices,
+            'reason': reason,
+            'accepted': 0,
+            'rejected': 0,
+            'output_published': False,
+            'next_action': snapshot['next_action'],
+        })
+        return
+
     raw_response = _extract_response_translations(tool, raw_obj, args.task_id)
 
     canonical_sha = hashlib.sha256(
@@ -1178,6 +1409,8 @@ def cmd_submit_task(tool, args) -> None:
     rejected_details: dict[str, list[str]] = {}
     all_warnings: list[str] = []
     normalized_count = 0
+    part_accepted_count = 0
+    book_part_progress: dict[str, Any] | None = None
 
     for short_key, value in raw_response.items():
         meta = key_map[short_key]
@@ -1194,6 +1427,92 @@ def cmd_submit_task(tool, args) -> None:
                 'error': 'empty_or_non_string_translation',
             }
             rejected_details[short_key] = ['empty_or_non_string_translation']
+            continue
+
+        # P0.1e: Book part submission & deterministic reassembly
+        if 'book_part' in meta:
+            bp_meta = meta['book_part']
+            p_idx = int(bp_meta['part_idx'])
+            p_markers = list(bp_meta['part_markers'])
+            part_rows = state.get_book_parts(idx, meta['orig_sha256'])
+            if not part_rows or p_idx >= len(part_rows):
+                tool._modern_fail(3, f'TASK ERROR: missing book_parts state for idx={idx}, part={p_idx}')
+            part_orig_masked = part_rows[p_idx]['masked']
+            norm_val, was_norm = normalize_prose_outside_markers(
+                value,
+                p_markers,
+                grup=esps[idx].findtext('GRUP') or '',
+                champ=esps[idx].findtext('CHAMP') or '',
+                forbidden_glyphs=getattr(tool, 'FORBIDDEN_GLYPHS', None),
+            )
+            restored_part, marker_errors = restore_text(norm_val, p_markers, original_text=part_orig_masked)
+            if marker_errors or restored_part is None:
+                rejected[idx] = {
+                    'chunk': meta['chunk'],
+                    'output_rel': meta['output_rel'],
+                    'orig_sha256': meta['orig_sha256'],
+                    'translation': value,
+                    'error': ','.join(marker_errors),
+                }
+                rejected_details[short_key] = marker_errors
+                continue
+            corruption = detect_transport_corruption(part_orig_masked, restored_part)
+            if corruption:
+                rejected[idx] = {
+                    'chunk': meta['chunk'],
+                    'output_rel': meta['output_rel'],
+                    'orig_sha256': meta['orig_sha256'],
+                    'translation': restored_part,
+                    'error': corruption,
+                }
+                rejected_details[short_key] = [corruption]
+                continue
+
+            part_prog = state.accept_book_part(idx=idx, part_idx=p_idx, translation=norm_val)
+            if was_norm:
+                normalized_count += 1
+            if not part_prog['all_accepted']:
+                # Part accepted; book not complete yet — close this part task and issue next part.
+                part_accepted_count += 1
+                book_part_progress = part_prog
+                continue
+
+            # All parts accepted -> reassemble full book and run full-record validation!
+            fresh_parts = state.get_book_parts(idx, meta['orig_sha256'])
+            full_masked = ''.join((p['translation'] or '') + p['sep'] for p in fresh_parts)
+            all_markers = fresh_parts[0]['all_markers']
+            restored_full, full_marker_errors = restore_text(full_masked, all_markers, original_text=orig_now)
+            if full_marker_errors or restored_full is None:
+                rejected[idx] = {
+                    'chunk': meta['chunk'],
+                    'output_rel': meta['output_rel'],
+                    'orig_sha256': meta['orig_sha256'],
+                    'translation': full_masked,
+                    'error': ','.join(full_marker_errors),
+                }
+                rejected_details[short_key] = full_marker_errors
+                continue
+            rec_errors, rec_warnings = tool._validate_record_translation(esps[idx], restored_full)
+            if rec_errors:
+                rejected[idx] = {
+                    'chunk': meta['chunk'],
+                    'output_rel': meta['output_rel'],
+                    'orig_sha256': meta['orig_sha256'],
+                    'translation': restored_full,
+                    'error': ','.join(rec_errors),
+                }
+                rejected_details[short_key] = rec_errors
+                continue
+            state.clear_book_parts(idx)
+            book_part_progress = part_prog
+            accepted[idx] = {
+                'chunk': meta['chunk'],
+                'output_rel': meta['output_rel'],
+                'orig_sha256': meta['orig_sha256'],
+                'translation': restored_full,
+                'warnings': rec_warnings,
+            }
+            all_warnings.extend(rec_warnings)
             continue
 
         # Safe prose normalization strictly outside protected markers (skipped for SCPT/SCTX)
@@ -1252,7 +1571,7 @@ def cmd_submit_task(tool, args) -> None:
         all_warnings.extend(rec_warnings)
 
     missing_keys = [k for k in key_map if k not in raw_response]
-    close_task = (len(accepted) == len(key_map)) and not rejected and not missing_keys
+    close_task = ((len(accepted) + part_accepted_count) == len(key_map)) and not rejected and not missing_keys
     state.record_task_submission(
         task_id=args.task_id,
         accepted=accepted,
@@ -1268,12 +1587,14 @@ def cmd_submit_task(tool, args) -> None:
         'schema_version': 1,
         'task_id': args.task_id,
         'status': 'closed' if close_task else 'partial',
-        'accepted': len(accepted),
+        'accepted': len(accepted) + part_accepted_count,
         'rejected': len(rejected),
         'missing_keys': len(missing_keys),
         'output_published': published,
         'next_action': snapshot['next_action'],
     }
+    if book_part_progress is not None:
+        result['book_part_progress'] = book_part_progress
     if normalized_count:
         result['normalized'] = normalized_count
     if all_warnings:
