@@ -164,7 +164,7 @@ class P0CompletionTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit) as raised:
                     eet_tool.cmd_apply(
-                        argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=True)
+                        argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=True, in_place=True)
                     )
             self.assertIn("conflicting translations for index 0", str(raised.exception))
             self.assertIn("first.json", str(raised.exception))

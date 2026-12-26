@@ -147,7 +147,7 @@ class LegacyPrepareRegressionTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit) as raised:
                     eet_tool.cmd_apply(
-                        argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=True)
+                        argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=True, in_place=True)
                     )
             self.assertIn("uncovered translation index", str(raised.exception))
             self.assertEqual(mod_path.read_bytes(), original)
@@ -158,7 +158,7 @@ class LegacyPrepareRegressionTests(unittest.TestCase):
             )
             with contextlib.redirect_stdout(io.StringIO()):
                 eet_tool.cmd_apply(
-                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False)
+                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False, in_place=True)
                 )
             self.assertIn("<TRADUIT>Проверенный перевод</TRADUIT>".encode("utf-8"), mod_path.read_bytes())
 
@@ -386,7 +386,7 @@ class LegacyPrepareRegressionTests(unittest.TestCase):
 
             with contextlib.redirect_stdout(io.StringIO()):
                 eet_tool.cmd_apply(
-                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False)
+                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False, in_place=True)
                 )
 
             expected = original.replace(

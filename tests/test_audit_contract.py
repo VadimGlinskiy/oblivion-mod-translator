@@ -54,7 +54,7 @@ class AuditReportContractTests(unittest.TestCase):
             audited = invoke("audit", mod_path, "--work", work, "--report", report_path)
             self.assertEqual(audited.returncode, 0, audited.stderr.decode(errors="replace"))
             self.assertEqual(json.loads(report_path.read_text(encoding="utf-8"))["summary"]["blocking_count"], 0)
-            applied = invoke("apply", mod_path, "--work", work)
+            applied = invoke("apply", mod_path, "--work", work, "--in-place")
             self.assertEqual(applied.returncode, 0, applied.stderr.decode(errors="replace"))
 
             final_text = mod_path.read_text(encoding="utf-8-sig")
@@ -110,7 +110,7 @@ class AuditReportContractTests(unittest.TestCase):
 
             with contextlib.redirect_stdout(io.StringIO()):
                 eet_tool.cmd_apply(
-                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False)
+                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False, in_place=True)
                 )
 
             manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
@@ -150,7 +150,7 @@ class AuditReportContractTests(unittest.TestCase):
             (work / "out" / "dial_01.json").write_text(json.dumps({"0": "Привет."}, ensure_ascii=False), encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
                 eet_tool.cmd_apply(
-                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False)
+                    argparse.Namespace(mod_xml=str(mod_path), work=str(work), status=50, force=False, in_place=True)
                 )
 
             manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
