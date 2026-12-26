@@ -51,7 +51,17 @@ python $TOOL apply "<mod.xml>" --work "<work>" --output "<mod.ru.xml>"
 5. **Strictly Gender-Neutral Player:** Never assume male or female player in `QUST.CNAM`, `DIAL.FULL`, or `INFO.NAM1`. Keep multi-speaker NPC lines neutral too.
 6. **Literary Quality:** Natural Russian matching each NPC's race, role, personality, and emotion (`speakers` table). Translate poems in meter/rhyme; localize wordplay.
 
-## 2. Re-indexing 1C BDD (only if BDD XML changes)
+## 2. Mod Version Update (vs. Resuming Same Version)
+- **Same version resume:** existing `--work` for the same XML → run `progress --work "<work>" --json` and continue `next-task`. Never re-run `prepare`.
+- **New mod version (`Mod_v2.xml`):** keep `<work_v1>` untouched and use a **new** `<work_v2>`:
+```powershell
+python $TOOL update-preview "<Mod_v2.xml>" --previous-work "<work_v1>"
+python $TOOL update "<Mod_v2.xml>" --previous-work "<work_v1>" --work "<work_v2>"
+python $TOOL progress --work "<work_v2>" --json
+```
+  Conflicts and rejected validations are saved to `<work_v2>\update_conflicts.json` without overwriting existing translations. Re-running `update` safely resumes after interruption.
+
+## 3. Re-indexing 1C BDD (only if BDD XML changes)
 The 1C database at `data\BDD_Oblivion_Eng-Rus.xml.gz` auto-indexes into `data\bdd.sqlite` on first run. To re-index manually:
 ```powershell
 python $TOOL index-bdd --bdd "<path_to_BDD.xml_or_xml.gz>"
