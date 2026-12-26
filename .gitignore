@@ -8,3 +8,5 @@ __pycache__/
 TASK.md
 benchmarks/p0/fixtures/
 benchmarks/p0/shared/bdd-snapshot.zip
+dist/
+build/
