@@ -9,6 +9,9 @@ Use `eet_tool.py` from the repository directory (`$TOOL = "<repo>\eet_tool.py"`)
 
 ## 0. Streamlined Loop (Default `agent` Mode)
 
+**Default workspace:** if the user does not specify a work folder or output path, always use `work\<mod_stem>` (relative to the repo directory) and assemble the final file to `work\<mod_stem>\<mod_stem>_ru.xml` via `apply --output`. Override only if the user explicitly asks for another path.
+
+
 ```powershell
 # 1. Prepare once (for a new/empty --work folder; optional --only entity,quest,... for partial-category translation)
 python $TOOL prepare "<mod.xml>" --work "<work>"
